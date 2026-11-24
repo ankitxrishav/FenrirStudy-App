@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FenrirStudy</string>
+    <string name="focus_guard_description">Detects non-allowed apps while a study timer is actively recording so only your allowed study apps open.</string>
+    <string name="widget_today_time_label">Today Focus Time</string>
+    <string name="widget_routine_label">Daily Routine Habits</string>
+    <string name="widget_members_label">Study Room Members</string>
+</resources>

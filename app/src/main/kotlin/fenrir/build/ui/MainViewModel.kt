@@ -1,0 +1,966 @@
+package fenrir.build.ui
+
+import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.messaging.FirebaseMessaging
+import fenrir.build.FenrirApplication
+import fenrir.build.blocker.FocusGuardManager
+import fenrir.build.data.firebase.FenrirRepository
+import fenrir.build.data.model.AccountabilityPair
+import fenrir.build.data.model.FullscreenTone
+import fenrir.build.data.model.Habit
+import fenrir.build.data.model.HabitLog
+import fenrir.build.data.model.ReplyQuote
+import fenrir.build.data.model.RoomChallenge
+import fenrir.build.data.model.RoomChallengeProgress
+import fenrir.build.data.model.RoomGoal
+import fenrir.build.data.model.RoomMember
+import fenrir.build.data.model.RoomMessage
+import fenrir.build.data.model.SessionReaction
+import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.Subject
+import fenrir.build.data.model.TimerFaceStyle
+import fenrir.build.data.model.TimerState
+import fenrir.build.data.model.UserProfile
+import fenrir.build.data.model.UserSettings
+import fenrir.build.data.model.calculateUserLevel
+import fenrir.build.data.prefs.LocalAppPrefs
+import fenrir.build.service.StudyingForegroundService
+import fenrir.build.widget.WidgetUpdater
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import kotlin.math.max
+
+enum class TopTab(val route: String, val label: String) {
+    ROOM("room", "Room"),
+    TIMER("timer", "Timer"),
+    OVERVIEW("overview", "Overview"),
+    ROUTINE("routine", "Routine"),
+    MORE("more", "More"),
+}
+
+enum class SecondaryRoute(val route: String, val title: String) {
+    FOCUS_GUARD("focus_guard", "Focus Guard & Apps"),
+    SUBJECTS("subjects", "Subjects"),
+    GOALS("goals", "Daily Goals"),
+    HISTORY("history", "History"),
+    SETTINGS("settings", "Settings"),
+}
+
+enum class FullscreenContext {
+    PERSONAL,
+    ROOM_PERSONAL,
+    ROOM_SHARED,
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as FenrirApplication
+    private val authRepo = app.authRepo
+    private val repo = app.fenrirRepo
+    val prefsRepo = app.prefsRepo
+
+    val authUser: StateFlow<FirebaseUser?> = authRepo.observeAuthState()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, authRepo.currentUser)
+
+    val prefs: StateFlow<LocalAppPrefs> = prefsRepo.prefsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LocalAppPrefs())
+
+    private val _authInitialized = MutableStateFlow(false)
+    val authInitialized: StateFlow<Boolean> = _authInitialized.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    val userProfile: StateFlow<UserProfile?> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(null) else repo.observeUser(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val subjects: StateFlow<List<Subject>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeSubjects(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val sessions: StateFlow<List<StudySession>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeSessions(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val timerState: StateFlow<TimerState?> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(null) else repo.observeTimerState(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val habits: StateFlow<List<Habit>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeHabits(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val habitLogs: StateFlow<List<HabitLog>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeHabitLogs(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val myRoomIds: StateFlow<List<String>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeMyRoomIds(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeRoomId: StateFlow<String?> = combine(myRoomIds, prefs) { ids, p ->
+        ids.firstOrNull() ?: p.activeRoomId?.takeIf { ids.isEmpty() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val activeRoom: StateFlow<StudyRoom?> = myRoomIds
+        .flatMapLatest { ids ->
+            val id = ids.firstOrNull()
+            if (id.isNullOrBlank()) flowOf(null) else repo.observeRoom(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val roomMembers: StateFlow<List<RoomMember>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeRoomMembers(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomMessages: StateFlow<List<RoomMessage>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeRoomMessages(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomChallenges: StateFlow<List<RoomChallenge>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeRoomChallenges(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomChallengeProgress: StateFlow<List<RoomChallengeProgress>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeChallengeProgress(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomGoals: StateFlow<List<RoomGoal>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeRoomGoals(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomPairs: StateFlow<List<AccountabilityPair>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observePairs(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val roomReactions: StateFlow<List<SessionReaction>> = activeRoom
+        .flatMapLatest { room -> if (room == null) flowOf(emptyList()) else repo.observeRoomSessionReactions(room.id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _roomRecentSessions = MutableStateFlow<List<StudySession>>(emptyList())
+    val roomRecentSessions: StateFlow<List<StudySession>> = _roomRecentSessions.asStateFlow()
+
+    // Local idle configuration
+    private val _selectedMode = MutableStateFlow("pomodoro")
+    val selectedMode: StateFlow<String> = _selectedMode.asStateFlow()
+
+    private val _selectedDurationMin = MutableStateFlow(25)
+    val selectedDurationMin: StateFlow<Int> = _selectedDurationMin.asStateFlow()
+
+    private val _selectedSubjectId = MutableStateFlow<String?>(null)
+    val selectedSubjectId: StateFlow<String?> = _selectedSubjectId.asStateFlow()
+
+    private val _displaySeconds = MutableStateFlow(1500)
+    val displaySeconds: StateFlow<Int> = _displaySeconds.asStateFlow()
+
+    private val _sharedFocusSeconds = MutableStateFlow(1500)
+    val sharedFocusSeconds: StateFlow<Int> = _sharedFocusSeconds.asStateFlow()
+
+    private val _sharedWorkDurInput = MutableStateFlow(25)
+    val sharedWorkDurInput: StateFlow<Int> = _sharedWorkDurInput.asStateFlow()
+
+    private val _sharedBreakDurInput = MutableStateFlow(5)
+    val sharedBreakDurInput: StateFlow<Int> = _sharedBreakDurInput.asStateFlow()
+
+    private val _fullscreenContext = MutableStateFlow<FullscreenContext?>(null)
+    val fullscreenContext: StateFlow<FullscreenContext?> = _fullscreenContext.asStateFlow()
+
+    private val _initialTabResolved = MutableStateFlow<TopTab?>(null)
+    val initialTabResolved: StateFlow<TopTab?> = _initialTabResolved.asStateFlow()
+
+    private var lastSyncedUid: String? = null
+    private var periodicStatsCache = FenrirRepository.PeriodicStats()
+    private var isStoppingTimer = false
+    private var presenceJob: Job? = null
+
+    init {
+        observeAuthLifecycle()
+        observeSettingsSync()
+        observeTimerLoops()
+        observeServiceCommands()
+        observeWidgetsAndHabitsSeed()
+    }
+
+    private fun observeAuthLifecycle() {
+        viewModelScope.launch {
+            authUser.collect { user ->
+                if (user != null) {
+                    if (lastSyncedUid != user.uid) {
+                        lastSyncedUid = user.uid
+                        runCatching { repo.syncUserOnSignIn(user) }
+                        periodicStatsCache = runCatching {
+                            repo.computeAndSyncPeriodicStats(user.uid, _selectedSubjectId.value)
+                        }.getOrDefault(FenrirRepository.PeriodicStats())
+                        runCatching {
+                            FirebaseMessaging.getInstance().token.addOnSuccessListener { tok ->
+                                viewModelScope.launch { repo.saveFcmToken(user.uid, tok) }
+                            }
+                        }
+                    }
+                    _authInitialized.value = true
+                } else {
+                    lastSyncedUid = null
+                    _initialTabResolved.value = null
+                    _authInitialized.value = true
+                    StudyingForegroundService.stopService(app)
+                }
+            }
+        }
+
+        // Room-first initial destination resolution
+        viewModelScope.launch {
+            combine(authUser, myRoomIds, userProfile, prefs) { user, roomIds, profile, localPrefs ->
+                Triple(user, roomIds, profile?.settings?.startPage ?: localPrefs.startPage)
+            }.collect { (user, roomIds, startPage) ->
+                if (user != null && _initialTabResolved.value == null) {
+                    val hasRoom = roomIds.isNotEmpty()
+                    if (hasRoom) {
+                        prefsRepo.setActiveRoomId(roomIds.first())
+                        _initialTabResolved.value = TopTab.ROOM
+                    } else {
+                        prefsRepo.setActiveRoomId(null)
+                        _initialTabResolved.value = when (startPage) {
+                            "timer" -> TopTab.TIMER
+                            "overview" -> TopTab.OVERVIEW
+                            else -> TopTab.ROOM
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeSettingsSync() {
+        viewModelScope.launch {
+            userProfile.collect { profile ->
+                val settings = profile?.settings ?: return@collect
+                if (timerState.value == null || timerState.value?.status == "stopped") {
+                    _selectedDurationMin.value = settings.pomodoroDuration.coerceIn(1, 240)
+                }
+                prefsRepo.setTimerStyle(settings.timerFace)
+                prefsRepo.setStartPage(settings.startPage)
+            }
+        }
+
+        // Auto-select first active subject when idle
+        viewModelScope.launch {
+            combine(subjects, timerState, _selectedSubjectId) { subs, ts, currentId ->
+                Triple(subs.filter { !it.archived }, ts, currentId)
+            }.collect { (activeSubs, ts, currentId) ->
+                if (ts != null && ts.subjectId.isNotBlank()) {
+                    _selectedSubjectId.value = ts.subjectId
+                } else if (currentId.isNullOrBlank() && activeSubs.isNotEmpty()) {
+                    _selectedSubjectId.value = activeSubs.first().id
+                }
+            }
+        }
+
+        // Keep Study Room recent sessions updated when members change
+        viewModelScope.launch {
+            roomMembers.collect { members ->
+                if (members.isNotEmpty()) {
+                    val uids = members.map { it.userId }.filter { it.isNotBlank() }
+                    _roomRecentSessions.value = runCatching {
+                        repo.fetchRecentMemberSessions(uids)
+                    }.getOrDefault(emptyList())
+                } else {
+                    _roomRecentSessions.value = emptyList()
+                }
+            }
+        }
+    }
+
+    private fun observeTimerLoops() {
+        // Sync timerState changes to local UI + ForegroundService + Presence
+        viewModelScope.launch {
+            combine(timerState, subjects, prefs, authUser) { ts, subs, p, user ->
+                Tuple4(ts, subs, p, user)
+            }.collect { (ts, subs, p, user) ->
+                if (ts != null) {
+                    _selectedMode.value = ts.mode
+                    if (ts.subjectId.isNotBlank()) _selectedSubjectId.value = ts.subjectId
+                    if (ts.mode == "pomodoro" && ts.initialDuration > 0 && ts.status != "stopped") {
+                        _selectedDurationMin.value = max(1, ts.initialDuration / 60)
+                    }
+                }
+
+                val subName = subs.firstOrNull { it.id == (_selectedSubjectId.value ?: ts?.subjectId) }?.name ?: "Focus"
+                val status = ts?.status ?: "stopped"
+                val running = status == "running"
+
+                FocusGuardManager.updateRuntimeState(
+                    running = running,
+                    guardEnabled = p.focusGuardEnabled,
+                    allowed = p.allowedPackages,
+                    subjectName = subName,
+                    displaySec = _displaySeconds.value,
+                )
+
+                if (user != null && (status == "running" || status == "paused")) {
+                    StudyingForegroundService.sync(
+                        context = app,
+                        status = status,
+                        mode = ts?.mode ?: _selectedMode.value,
+                        subjectName = subName,
+                        startedAtMillis = ts?.startedAtMillis ?: 0L,
+                        accumulatedTime = ts?.accumulatedTime ?: 0.0,
+                        initialDuration = ts?.initialDuration ?: (_selectedDurationMin.value * 60),
+                    )
+                } else {
+                    StudyingForegroundService.stopService(app)
+                }
+            }
+        }
+
+        // 1-second Personal Timer + Shared Focus Clock loop
+        viewModelScope.launch {
+            while (isActive) {
+                val ts = timerState.value
+                val mode = ts?.mode ?: _selectedMode.value
+                val durMin = _selectedDurationMin.value
+                val computedPersonal = when (ts?.status) {
+                    "running" -> {
+                        val elapsedSinceStart = if (ts.startedAtMillis > 0L) {
+                            max(0.0, (System.currentTimeMillis() - ts.startedAtMillis) / 1000.0)
+                        } else 0.0
+                        val totalElapsed = ts.accumulatedTime + elapsedSinceStart
+                        val remainingSubject = max(0, 21600 - periodicStatsCache.currentSubjectTodaySeconds)
+                        val remainingDaily = max(0, 79200 - periodicStatsCache.todaySeconds)
+                        val limit = minOf(remainingSubject, remainingDaily).toDouble()
+
+                        if (totalElapsed >= limit && limit > 0) {
+                            stopAndSaveTimer("completed")
+                        }
+                        if (mode == "pomodoro") {
+                            val rem = max(0.0, ts.initialDuration - totalElapsed).toInt()
+                            if (rem <= 0 && !isStoppingTimer) {
+                                stopAndSaveTimer("completed")
+                            }
+                            rem
+                        } else {
+                            totalElapsed.toInt()
+                        }
+                    }
+                    "paused" -> {
+                        if (mode == "pomodoro") {
+                            max(0.0, ts.initialDuration - ts.accumulatedTime).toInt()
+                        } else {
+                            ts.accumulatedTime.toInt()
+                        }
+                    }
+                    else -> {
+                        if (mode == "pomodoro") durMin * 60 else 0
+                    }
+                }
+                _displaySeconds.value = computedPersonal
+                FocusGuardManager.updateDisplaySeconds(computedPersonal)
+
+                // Shared room clock calculation
+                val room = activeRoom.value
+                val sf = room?.sharedFocus
+                if (sf == null || sf.status == "stopped") {
+                    _sharedFocusSeconds.value = _sharedWorkDurInput.value * 60
+                } else {
+                    val totalDur = (if (sf.mode == "work") sf.workDuration else sf.breakDuration) * 60
+                    when (sf.status) {
+                        "paused" -> {
+                            _sharedFocusSeconds.value = max(0.0, totalDur - sf.pausedElapsed).toInt()
+                        }
+                        "running" -> {
+                            val startMs = runCatching { Instant.parse(sf.startedAt).toEpochMilli() }.getOrDefault(0L)
+                            val sinceStart = if (startMs > 0L) max(0.0, (System.currentTimeMillis() - startMs) / 1000.0) else 0.0
+                            val rem = max(0.0, totalDur - (sf.pausedElapsed + sinceStart))
+                            _sharedFocusSeconds.value = rem.toInt()
+                            if (rem <= 0.0 && authUser.value?.uid == room.ownerId) {
+                                val nextMode = if (sf.mode == "work") "break" else "work"
+                                val nextCycle = if (sf.mode == "work") sf.cycleCount + 1 else sf.cycleCount
+                                launch {
+                                    runCatching { repo.advanceSharedFocusPhase(room.id, nextMode, nextCycle) }
+                                }
+                            }
+                        }
+                    }
+                }
+                delay(1000L)
+            }
+        }
+
+        // Real-time room peer presence loop
+        presenceJob = viewModelScope.launch {
+            while (isActive) {
+                val u = authUser.value
+                val room = activeRoom.value
+                if (u != null && room != null) {
+                    runCatching {
+                        repo.syncRoomPresence(
+                            roomId = room.id,
+                            uid = u.uid,
+                            timerState = timerState.value,
+                            subjects = subjects.value,
+                            userProfile = userProfile.value,
+                            selectedSubjectId = _selectedSubjectId.value,
+                            mode = _selectedMode.value,
+                        )
+                    }
+                }
+                delay(2500L)
+            }
+        }
+    }
+
+    private fun observeServiceCommands() {
+        viewModelScope.launch {
+            StudyingForegroundService.serviceCommands.collect { action ->
+                when (action) {
+                    StudyingForegroundService.ACTION_PAUSE_TOGGLE -> {
+                        if (timerState.value?.status == "running") pauseTimer()
+                        else startOrResumeTimer()
+                    }
+                    StudyingForegroundService.ACTION_STOP_SAVE -> {
+                        stopAndSaveTimer("stopped")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeWidgetsAndHabitsSeed() {
+        // Auto-seed starter habits once for brand new accounts
+        viewModelScope.launch {
+            combine(authUser, habits, prefs) { user, habitList, p -> Triple(user, habitList, p) }
+                .collect { (user, habitList, p) ->
+                    if (user != null && habitList.isEmpty() && p.seededHabitsUid != user.uid) {
+                        prefsRepo.markHabitsSeeded(user.uid)
+                        runCatching { repo.seedStarterHabits(user.uid) }
+                    }
+                }
+        }
+
+        // Keep Glance widgets & prefs snapshots updated
+        viewModelScope.launch {
+            combine(userProfile, habits, habitLogs, activeRoom, roomMembers) { prof, habs, logs, room, members ->
+                Tuple5(prof, habs, logs, room, members)
+            }.collect { (prof, habs, logs, room, members) ->
+                if (prof != null) {
+                    prefsRepo.updateTodayTimeWidgetSnapshot(
+                        todaySeconds = prof.todaySeconds,
+                        streakDays = prof.streak,
+                        targetHours = prof.settings.studyTargetHours,
+                    )
+                }
+                val today = LocalDate.now()
+                val todayKey = today.toString()
+                val dow = today.dayOfWeek.value % 7 // 0=Sun..6=Sat matching JS getDay()
+                val scheduledToday = habs.filter { h ->
+                    h.frequencyType == "daily" || dow in h.weekDays
+                }
+                val completedIds = logs.filter { it.date == todayKey && it.status == "completed" }
+                    .map { it.habitId }.toSet()
+                prefsRepo.updateRoutineWidgetSnapshot(
+                    done = scheduledToday.count { it.id in completedIds },
+                    total = scheduledToday.size,
+                    lines = scheduledToday.map { h ->
+                        val mark = if (h.id in completedIds) "[x]" else "[ ]"
+                        "$mark ${h.name}"
+                    },
+                )
+                if (room != null) {
+                    val runningCount = members.count { it.timerStatus == "running" }
+                    prefsRepo.updateRoomWidgetSnapshot(
+                        roomName = room.name,
+                        onlineCount = runningCount,
+                        memberLines = members.map { m ->
+                            val dot = when (m.timerStatus) {
+                                "running" -> "Studying · ${m.subjectName ?: "Focus"}"
+                                "paused" -> "Paused"
+                                else -> "Idle"
+                            }
+                            "${m.displayName.ifBlank { "Member" }} — $dot"
+                        },
+                    )
+                } else {
+                    prefsRepo.updateRoomWidgetSnapshot("", 0, emptyList())
+                }
+                WidgetUpdater.updateAll(app)
+            }
+        }
+    }
+
+    // ---- Auth Actions ----
+
+    fun clearBanner() { _statusBanner.value = null }
+
+    fun signInWithGoogle(activity: Activity) {
+        viewModelScope.launch {
+            val res = authRepo.signInWithCredentialManager(activity)
+            if (res.isFailure) {
+                val webFallback = authRepo.signInWithGoogleWebOAuth(activity)
+                if (webFallback.isFailure) {
+                    _statusBanner.value = webFallback.exceptionOrNull()?.localizedMessage
+                        ?: res.exceptionOrNull()?.localizedMessage
+                        ?: "Google Sign-In failed"
+                }
+            }
+        }
+    }
+
+    fun signInWithEmail(email: String, pass: String) {
+        viewModelScope.launch {
+            val res = authRepo.signInWithEmail(email, pass)
+            if (res.isFailure) {
+                _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Sign in failed"
+            }
+        }
+    }
+
+    fun signUpWithEmail(name: String, email: String, pass: String) {
+        viewModelScope.launch {
+            val res = authRepo.signUpWithEmail(name, email, pass)
+            if (res.isFailure) {
+                _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Account creation failed"
+            }
+        }
+    }
+
+    fun signOut() {
+        StudyingForegroundService.stopService(app)
+        authRepo.signOut(app)
+    }
+
+    // ---- Timer Actions ----
+
+    fun selectMode(mode: String) {
+        if (timerState.value?.status == "running" || timerState.value?.status == "paused") return
+        _selectedMode.value = mode
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch { runCatching { repo.updateIdleTimerField(uid, mapOf("mode" to mode)) } }
+    }
+
+    fun selectDuration(minutes: Int) {
+        if (timerState.value?.status == "running" || timerState.value?.status == "paused") return
+        val clamped = minutes.coerceIn(1, 240)
+        _selectedDurationMin.value = clamped
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateIdleTimerField(uid, mapOf("initialDuration" to clamped * 60)) }
+        }
+    }
+
+    fun selectSubject(subjectId: String) {
+        if (timerState.value?.status == "running" || timerState.value?.status == "paused") return
+        _selectedSubjectId.value = subjectId
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateIdleTimerField(uid, mapOf("subjectId" to subjectId)) }
+        }
+    }
+
+    fun startOrResumeTimer() {
+        val uid = authUser.value?.uid ?: return
+        val subId = _selectedSubjectId.value
+        if (subId.isNullOrBlank()) {
+            _statusBanner.value = "Create or select a subject before starting the timer."
+            return
+        }
+        viewModelScope.launch {
+            periodicStatsCache = runCatching { repo.computeAndSyncPeriodicStats(uid, subId) }
+                .getOrDefault(periodicStatsCache)
+            runCatching {
+                repo.startOrResumeTimer(
+                    uid = uid,
+                    mode = _selectedMode.value,
+                    durationMinutes = _selectedDurationMin.value,
+                    subjectId = subId,
+                    existingState = timerState.value,
+                )
+            }.onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun pauseTimer() {
+        val uid = authUser.value?.uid ?: return
+        val current = timerState.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.pauseTimer(uid, current) }
+        }
+    }
+
+    fun resetTimer() {
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.resetTimer(uid, _selectedMode.value, _selectedDurationMin.value) }
+        }
+    }
+
+    fun stopAndSaveTimer(finalStatus: String = "stopped") {
+        val uid = authUser.value?.uid ?: return
+        val current = timerState.value ?: return
+        if (isStoppingTimer) return
+        isStoppingTimer = true
+        viewModelScope.launch {
+            try {
+                val savedSec = repo.stopAndSaveSession(
+                    uid = uid,
+                    timerState = current,
+                    userProfile = userProfile.value,
+                    finalStatus = finalStatus,
+                    durationMinutesFallback = _selectedDurationMin.value,
+                    activeRoomId = activeRoom.value?.id,
+                )
+                if (savedSec > 5) {
+                    val subName = subjects.value.firstOrNull { it.id == current.subjectId }?.name ?: "Study"
+                    _statusBanner.value = "Session saved: ${savedSec / 60}m recorded"
+                    if (finalStatus == "completed" && (userProfile.value?.settings?.sessionEndAlert != false)) {
+                        StudyingForegroundService.notifyCompletion(app, subName)
+                    }
+                    activeRoom.value?.id?.let { rid ->
+                        repo.broadcastTimerFinished(rid, uid)
+                    }
+                }
+            } catch (e: Exception) {
+                _statusBanner.value = e.localizedMessage
+            } finally {
+                isStoppingTimer = false
+            }
+        }
+    }
+
+    // ---- Subjects ----
+
+    fun addSubject(name: String, color: String, priority: String = "medium") {
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching {
+                val id = repo.addSubject(uid, name, color, priority)
+                if (_selectedSubjectId.value.isNullOrBlank()) _selectedSubjectId.value = id
+            }.onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun updateSubject(subjectId: String, name: String, color: String, priority: String) {
+        viewModelScope.launch {
+            runCatching { repo.updateSubject(subjectId, name, color, priority) }
+        }
+    }
+
+    fun toggleArchiveSubject(subject: Subject) {
+        viewModelScope.launch { runCatching { repo.toggleArchiveSubject(subject) } }
+    }
+
+    fun deleteSubject(subjectId: String) {
+        viewModelScope.launch { runCatching { repo.deleteSubjectAndSessions(subjectId) } }
+    }
+
+    // ---- Habits & Goals ----
+
+    fun toggleHabit(habitId: String, dateKey: String) {
+        val uid = authUser.value?.uid ?: return
+        val existing = habitLogs.value.firstOrNull { it.habitId == habitId && it.date == dateKey }
+        viewModelScope.launch {
+            runCatching { repo.toggleHabit(uid, habitId, dateKey, existing) }
+        }
+    }
+
+    fun addHabit(
+        name: String,
+        category: String,
+        frequencyType: String,
+        weekDays: List<Int>,
+        startTime: String?,
+        endTime: String?,
+    ) {
+        val uid = authUser.value?.uid ?: return
+        val nextOrder = (habits.value.maxOfOrNull { it.order } ?: 0) + 1
+        viewModelScope.launch {
+            runCatching { repo.addHabit(uid, name, category, frequencyType, weekDays, startTime, endTime, nextOrder) }
+        }
+    }
+
+    fun editHabit(
+        habitId: String,
+        name: String,
+        category: String,
+        frequencyType: String,
+        weekDays: List<Int>,
+        startTime: String?,
+        endTime: String?,
+    ) {
+        viewModelScope.launch {
+            runCatching { repo.editHabit(habitId, name, category, frequencyType, weekDays, startTime, endTime) }
+        }
+    }
+
+    fun deleteHabit(habitId: String) {
+        viewModelScope.launch { runCatching { repo.deleteHabit(habitId, habitLogs.value) } }
+    }
+
+    fun moveHabit(habit: Habit, up: Boolean) {
+        val list = habits.value
+        val idx = list.indexOfFirst { it.id == habit.id }
+        val swapIdx = if (up) idx - 1 else idx + 1
+        if (idx < 0 || swapIdx !in list.indices) return
+        viewModelScope.launch { runCatching { repo.swapHabitOrder(list[idx], list[swapIdx]) } }
+    }
+
+    fun saveDailyTargetHours(hours: Double) {
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateStudyTarget(uid, hours) }
+                .onSuccess { _statusBanner.value = "Daily study goal updated to ${hours}h" }
+        }
+    }
+
+    // ---- Rooms ----
+
+    fun createRoom(name: String, description: String, password: String) {
+        val u = authUser.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.createRoom(u, name, description, password) }
+                .onSuccess { id -> prefsRepo.setActiveRoomId(id) }
+                .onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun joinRoom(code: String, password: String) {
+        val u = authUser.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.joinRoomByCode(u, code, password) }
+                .onSuccess { id -> prefsRepo.setActiveRoomId(id) }
+                .onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun leaveActiveRoom() {
+        val u = authUser.value ?: return
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch {
+            runCatching { repo.leaveRoom(u, rid) }
+                .onSuccess { prefsRepo.setActiveRoomId(null) }
+                .onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun kickMember(targetUid: String) {
+        val u = authUser.value ?: return
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch { runCatching { repo.leaveRoom(u, rid, targetUid) } }
+    }
+
+    fun updateRoomSettings(name: String, desc: String, password: String) {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateRoomDetails(rid, name, desc, password) }
+                .onSuccess { _statusBanner.value = "Room settings updated" }
+        }
+    }
+
+    fun updateRoomTheme(themeId: String) {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch { runCatching { repo.updateRoomChatTheme(rid, themeId) } }
+    }
+
+    fun deleteActiveRoom() {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch {
+            runCatching { repo.deleteRoom(rid) }
+                .onSuccess { prefsRepo.setActiveRoomId(null) }
+        }
+    }
+
+    fun setSharedWorkDur(min: Int) { _sharedWorkDurInput.value = min.coerceIn(1, 90) }
+    fun setSharedBreakDur(min: Int) { _sharedBreakDurInput.value = min.coerceIn(1, 30) }
+
+    fun startSharedFocus() {
+        val rid = activeRoom.value?.id ?: return
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.startSharedFocus(rid, uid, _sharedWorkDurInput.value, _sharedBreakDurInput.value) }
+        }
+    }
+
+    fun pauseSharedFocus() {
+        val room = activeRoom.value ?: return
+        val sf = room.sharedFocus ?: return
+        val total = (if (sf.mode == "work") sf.workDuration else sf.breakDuration) * 60
+        val startMs = runCatching { Instant.parse(sf.startedAt).toEpochMilli() }.getOrDefault(0L)
+        val sinceStart = if (startMs > 0L) max(0.0, (System.currentTimeMillis() - startMs) / 1000.0) else 0.0
+        val totalElapsed = (sf.pausedElapsed + sinceStart).coerceIn(0.0, total.toDouble())
+        viewModelScope.launch { runCatching { repo.pauseSharedFocus(room.id, totalElapsed) } }
+    }
+
+    fun resumeSharedFocus() {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch { runCatching { repo.resumeSharedFocus(rid) } }
+    }
+
+    fun endSharedFocus() {
+        val room = activeRoom.value ?: return
+        val uid = authUser.value?.uid ?: return
+        val sf = room.sharedFocus
+        viewModelScope.launch {
+            runCatching {
+                repo.endSharedFocus(
+                    room.id,
+                    uid,
+                    _sharedWorkDurInput.value,
+                    _sharedBreakDurInput.value,
+                    sf?.cycleCount ?: 0,
+                )
+            }
+        }
+    }
+
+    fun sendChatMessage(text: String, replyTo: ReplyQuote? = null) {
+        val rid = activeRoom.value?.id ?: return
+        val u = authUser.value ?: return
+        if (text.isBlank()) return
+        viewModelScope.launch { runCatching { repo.sendChatMessage(rid, u, text, replyTo) } }
+    }
+
+    fun toggleMessageReaction(msg: RoomMessage, emoji: String) {
+        val rid = activeRoom.value?.id ?: return
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch { runCatching { repo.toggleMessageReaction(rid, msg, uid, emoji) } }
+    }
+
+    fun createChallenge(title: String, desc: String, targetHours: Double, days: Int) {
+        val rid = activeRoom.value?.id ?: return
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching { repo.createChallenge(rid, uid, title, desc, targetHours, days) }
+        }
+    }
+
+    fun joinChallenge(challengeId: String) {
+        val rid = activeRoom.value?.id ?: return
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch { runCatching { repo.joinChallenge(rid, challengeId, uid) } }
+    }
+
+    fun addRoomGoal(text: String, targetDate: String) {
+        val rid = activeRoom.value?.id ?: return
+        val u = authUser.value ?: return
+        viewModelScope.launch { runCatching { repo.addRoomGoal(rid, u, text, targetDate) } }
+    }
+
+    fun toggleRoomGoal(goal: RoomGoal) {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch { runCatching { repo.toggleRoomGoal(rid, goal) } }
+    }
+
+    fun pairUp(targetUid: String) {
+        val rid = activeRoom.value?.id ?: return
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch { runCatching { repo.pairUp(rid, uid, targetUid) } }
+    }
+
+    fun unpair(pairId: String) {
+        val rid = activeRoom.value?.id ?: return
+        viewModelScope.launch { runCatching { repo.unpair(rid, pairId) } }
+    }
+
+    fun toggleSessionReaction(sessionId: String, emoji: String, existingOwnId: String?) {
+        val rid = activeRoom.value?.id ?: return
+        val u = authUser.value ?: return
+        val display = userProfile.value?.displayName ?: u.displayName ?: "Member"
+        viewModelScope.launch {
+            runCatching { repo.toggleSessionReaction(sessionId, rid, u.uid, display, emoji, existingOwnId) }
+        }
+    }
+
+    // ---- Preferences, Fullscreen & Export ----
+
+    fun openFullscreen(context: FullscreenContext) {
+        _fullscreenContext.value = context
+    }
+
+    fun closeFullscreen() {
+        _fullscreenContext.value = null
+    }
+
+    fun toggleTheme() {
+        viewModelScope.launch { prefsRepo.setDarkTheme(!prefs.value.darkTheme) }
+    }
+
+    fun setTimerStyle(style: TimerFaceStyle) {
+        viewModelScope.launch {
+            prefsRepo.setTimerStyle(style.id)
+            authUser.value?.uid?.let { uid -> runCatching { repo.updateSettingField(uid, "timerFace", style.id) } }
+        }
+    }
+
+    fun setFullscreenTone(tone: FullscreenTone) {
+        viewModelScope.launch { prefsRepo.setFullscreenTone(tone.id) }
+    }
+
+    fun saveAllSettings(updated: UserSettings) {
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            prefsRepo.setTimerStyle(updated.timerFace)
+            prefsRepo.setStartPage(updated.startPage)
+            runCatching { repo.updateSettings(uid, updated) }
+                .onSuccess { _statusBanner.value = "Settings saved and synced" }
+                .onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun toggleFocusGuard(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setFocusGuardEnabled(enabled) }
+    }
+
+    fun toggleAllowedApp(pkg: String) {
+        viewModelScope.launch { prefsRepo.toggleAllowedPackage(pkg) }
+    }
+
+    fun shareSessionsExport(activity: Activity, asJson: Boolean) {
+        val list = sessions.value
+        if (list.isEmpty()) {
+            _statusBanner.value = "No sessions recorded yet to export."
+            return
+        }
+        val payload = if (asJson) {
+            list.joinToString(",\n", "[\n", "\n]") { s ->
+                """  {"id":"${s.id}","subjectId":"${s.subjectId}","mode":"${s.mode}","startTime":"${s.startTime}","endTime":"${s.endTime}","duration":${s.duration},"status":"${s.status}","focusScore":${s.focusScore}}"""
+            }
+        } else {
+            val header = "id,subjectId,mode,startTime,endTime,duration,status,focusScore\n"
+            val rows = list.joinToString("\n") { s ->
+                "${s.id},${s.subjectId},${s.mode},${s.startTime},${s.endTime},${s.duration},${s.status},${s.focusScore}"
+            }
+            header + rows
+        }
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "FenrirStudy Export (${if (asJson) "JSON" else "CSV"})")
+            putExtra(Intent.EXTRA_TEXT, payload)
+        }
+        ContextCompat.startActivity(activity, Intent.createChooser(share, "Export Sessions"), null)
+    }
+
+    fun currentLevel(): Int {
+        val list = sessions.value
+        return calculateUserLevel(list.sumOf { it.duration }, list.size)
+    }
+
+    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+}

@@ -1,0 +1,1050 @@
+package fenrir.build.ui.screens
+
+import android.app.Activity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ExitToApp
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import fenrir.build.blocker.FocusGuardManager
+import fenrir.build.blocker.InstalledAppInfo
+import fenrir.build.data.model.StartPagePreference
+import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.Subject
+import fenrir.build.data.model.TimerFaceStyle
+import fenrir.build.data.model.UserProfile
+import fenrir.build.data.model.UserSettings
+import fenrir.build.data.model.formatDurationShort
+import fenrir.build.data.prefs.LocalAppPrefs
+import fenrir.build.ui.SecondaryRoute
+import fenrir.build.ui.theme.ClayButton
+import fenrir.build.ui.theme.EditorialCard
+import fenrir.build.ui.theme.EditorialOutlinedButton
+import fenrir.build.ui.theme.EditorialPill
+import fenrir.build.ui.theme.EditorialProgressBar
+import fenrir.build.ui.theme.FenrirTheme
+import fenrir.build.ui.theme.HairlineDivider
+import fenrir.build.ui.theme.MonoLabel
+import fenrir.build.ui.theme.SectionHeader
+import fenrir.build.ui.theme.TabularMonoStyle
+import fenrir.build.ui.theme.parseHexColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@Composable
+fun MoreHubScreen(
+    userProfile: UserProfile?,
+    level: Int,
+    prefs: LocalAppPrefs,
+    subjectsCount: Int,
+    sessionsCount: Int,
+    onNavigate: (SecondaryRoute) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    val name = userProfile?.displayName?.ifBlank { "Student" } ?: "Student"
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        SectionHeader(eyebrow = "Workspace", title = "More Tools")
+
+        EditorialCard(containerColor = palette.surfaceSoft) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .border(1.dp, palette.line, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = userProfile?.email ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                EditorialPill(
+                    text = "Lv.$level",
+                    containerColor = palette.highlight,
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditorialPill(text = "${userProfile?.streak ?: 0}d streak")
+                EditorialPill(text = "${formatDurationShort(userProfile?.allTimeSeconds ?: 0)} total")
+            }
+        }
+
+        val items = listOf(
+            MoreDestination(
+                route = SecondaryRoute.FOCUS_GUARD,
+                title = "Focus Guard & Allowed Apps",
+                subtitle = if (prefs.focusGuardEnabled) {
+                    "Active · ${prefs.allowedPackages.size} apps allowed"
+                } else {
+                    "Block distracting apps while studying"
+                },
+                icon = Icons.Outlined.PhonelinkLock,
+                badge = if (prefs.focusGuardEnabled) "ACTIVE" else "OFF",
+            ),
+            MoreDestination(
+                route = SecondaryRoute.SUBJECTS,
+                title = "Subjects",
+                subtitle = "Manage active and archived topics",
+                icon = Icons.Outlined.Book,
+                badge = "$subjectsCount",
+            ),
+            MoreDestination(
+                route = SecondaryRoute.GOALS,
+                title = "Daily Study Goals",
+                subtitle = "Target ${userProfile?.settings?.studyTargetHours ?: 2.0}h/day · Track streak",
+                icon = Icons.Outlined.Flag,
+                badge = null,
+            ),
+            MoreDestination(
+                route = SecondaryRoute.HISTORY,
+                title = "Study History",
+                subtitle = "30-day activity map & session logs",
+                icon = Icons.Outlined.History,
+                badge = "$sessionsCount",
+            ),
+            MoreDestination(
+                route = SecondaryRoute.SETTINGS,
+                title = "Settings & Export",
+                subtitle = "Pomodoro timings, alerts, faces, CSV/JSON",
+                icon = Icons.Outlined.Settings,
+                badge = null,
+            ),
+        )
+
+        items.forEach { item ->
+            EditorialCard(
+                onClick = { onNavigate(item.route) },
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surfaceSoft,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.25f)),
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = palette.ink,
+                            modifier = Modifier.padding(10.dp).size(20.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                        Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+                    }
+                    if (item.badge != null) {
+                        EditorialPill(
+                            text = item.badge,
+                            containerColor = if (item.badge == "ACTIVE") palette.highlight else palette.surfaceSoft,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = palette.inkMuted)
+                }
+            }
+        }
+
+        EditorialOutlinedButton(
+            onClick = onSignOut,
+            modifier = Modifier.fillMaxWidth(),
+            borderColor = palette.danger,
+            contentColor = palette.danger,
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.ExitToApp, null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Sign Out", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+private data class MoreDestination(
+    val route: SecondaryRoute,
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val badge: String?,
+)
+
+@Composable
+fun FocusGuardScreen(
+    focusGuardEnabled: Boolean,
+    allowedPackages: Set<String>,
+    onToggleGuard: (Boolean) -> Unit,
+    onToggleAllowedApp: (String) -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var usagePerm by remember { mutableStateOf(FocusGuardManager.hasUsageStatsPermission(context)) }
+    var overlayPerm by remember { mutableStateOf(FocusGuardManager.hasOverlayPermission(context)) }
+    var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var onlyAllowed by remember { mutableStateOf(false) }
+
+    fun refreshPermissions() {
+        usagePerm = FocusGuardManager.hasUsageStatsPermission(context)
+        overlayPerm = FocusGuardManager.hasOverlayPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshPermissions()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { FocusGuardManager.loadLaunchableApps(context) }
+    }
+
+    val filteredApps = remember(apps, query, onlyAllowed, allowedPackages) {
+        apps.filter { app ->
+            val matchQuery = query.isBlank() ||
+                app.label.contains(query, ignoreCase = true) ||
+                app.packageName.contains(query, ignoreCase = true)
+            val matchAllowed = !onlyAllowed || app.packageName in allowedPackages
+            matchQuery && matchAllowed
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        EditorialCard(
+            containerColor = if (focusGuardEnabled) palette.accentSoft else palette.surface,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Outlined.Shield, null, tint = palette.ink, modifier = Modifier.size(26.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    MonoLabel(text = "Android Focus Blocker")
+                    Text(
+                        text = if (focusGuardEnabled) "Focus Guard Armed" else "Focus Guard Off",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Blocks non-whitelisted apps only while your study timer is running.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                    )
+                }
+                Switch(
+                    checked = focusGuardEnabled,
+                    onCheckedChange = onToggleGuard,
+                )
+            }
+        }
+
+        MonoLabel(text = "Required Android Permissions")
+
+        PermissionStatusCard(
+            title = "Usage Access",
+            description = "Detects foreground app launches reliably.",
+            granted = usagePerm,
+            onConfigure = { FocusGuardManager.openUsageAccessSettings(context) },
+        )
+        PermissionStatusCard(
+            title = "Display Over Other Apps",
+            description = "Shows Fenrir Focus Shield immediately when a distracting app opens during a session.",
+            granted = overlayPerm,
+            onConfigure = { FocusGuardManager.openOverlaySettings(context) },
+        )
+
+        HairlineDivider()
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                MonoLabel(text = "Whitelist")
+                Text("Allowed Apps (${allowedPackages.size})", style = MaterialTheme.typography.titleLarge, color = palette.ink)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    onClick = { onlyAllowed = false },
+                    shape = CircleShape,
+                    color = if (!onlyAllowed) palette.highlight else palette.surfaceSoft,
+                    border = BorderStroke(1.dp, palette.line.copy(alpha = 0.4f)),
+                ) {
+                    Text("All", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+                Surface(
+                    onClick = { onlyAllowed = true },
+                    shape = CircleShape,
+                    color = if (onlyAllowed) palette.highlight else palette.surfaceSoft,
+                    border = BorderStroke(1.dp, palette.line.copy(alpha = 0.4f)),
+                ) {
+                    Text("Allowed", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search installed apps") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        filteredApps.forEach { app ->
+            val allowed = app.packageName in allowedPackages
+            EditorialCard(
+                onClick = { onToggleAllowedApp(app.packageName) },
+                containerColor = if (allowed) palette.surfaceSoft else palette.surface,
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(app.label, style = MaterialTheme.typography.titleSmall, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Switch(checked = allowed, onCheckedChange = { onToggleAllowedApp(app.packageName) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusCard(
+    title: String,
+    description: String,
+    granted: Boolean,
+    onConfigure: () -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    EditorialCard(contentPadding = PaddingValues(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = palette.ink, fontWeight = FontWeight.Bold)
+                    EditorialPill(
+                        text = if (granted) "GRANTED" else "NEEDED",
+                        containerColor = if (granted) palette.success.copy(alpha = 0.2f) else palette.accentSoft,
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(description, style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+            }
+            if (granted) {
+                Icon(Icons.Outlined.CheckCircle, null, tint = palette.success)
+            } else {
+                EditorialOutlinedButton(onClick = onConfigure, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text("Grant", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SubjectsScreen(
+    subjects: List<Subject>,
+    sessions: List<StudySession>,
+    onAddSubject: (String, String, String) -> Unit,
+    onUpdateSubject: (String, String, String, String) -> Unit,
+    onToggleArchive: (Subject) -> Unit,
+    onDeleteSubject: (String) -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    var showArchived by remember { mutableStateOf(false) }
+    var addOpen by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<Subject?>(null) }
+    var deleteTarget by remember { mutableStateOf<Subject?>(null) }
+
+    val activeSubs = subjects.filter { !it.archived }
+    val archivedSubs = subjects.filter { it.archived }
+    val visible = if (showArchived) archivedSubs else activeSubs
+    val totalsBySubject = remember(sessions) {
+        sessions.groupBy { it.subjectId }.mapValues { (_, list) ->
+            Pair(list.sumOf { it.duration }, list.size)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    onClick = { showArchived = false },
+                    shape = CircleShape,
+                    color = if (!showArchived) palette.highlight else palette.surfaceSoft,
+                    border = BorderStroke(1.dp, palette.line.copy(alpha = 0.4f)),
+                ) {
+                    Text("Active (${activeSubs.size})", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+                Surface(
+                    onClick = { showArchived = true },
+                    shape = CircleShape,
+                    color = if (showArchived) palette.highlight else palette.surfaceSoft,
+                    border = BorderStroke(1.dp, palette.line.copy(alpha = 0.4f)),
+                ) {
+                    Text("Archived (${archivedSubs.size})", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+            ClayButton(onClick = { addOpen = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                Text(" New", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (visible.isEmpty()) {
+            EditorialCard(containerColor = palette.surfaceSoft) {
+                Text(
+                    text = if (showArchived) "No archived subjects." else "Add your first subject to begin tracking.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.inkMuted,
+                )
+            }
+        } else {
+            visible.forEach { sub ->
+                val stats = totalsBySubject[sub.id] ?: Pair(0, 0)
+                EditorialCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(parseHexColor(sub.color))
+                                .border(1.dp, palette.line, CircleShape)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(sub.name, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "${formatDurationShort(stats.first)} · ${stats.second} sessions · ${sub.priority.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted,
+                            )
+                        }
+                        Surface(
+                            onClick = { editTarget = sub },
+                            shape = CircleShape,
+                            color = palette.surfaceSoft,
+                        ) {
+                            Icon(Icons.Outlined.Edit, "Edit", tint = palette.inkMuted, modifier = Modifier.padding(8.dp).size(16.dp))
+                        }
+                        Surface(
+                            onClick = { onToggleArchive(sub) },
+                            shape = CircleShape,
+                            color = palette.surfaceSoft,
+                        ) {
+                            Icon(
+                                imageVector = if (sub.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                contentDescription = "Archive toggle",
+                                tint = palette.ink,
+                                modifier = Modifier.padding(8.dp).size(16.dp),
+                            )
+                        }
+                        Surface(
+                            onClick = { deleteTarget = sub },
+                            shape = CircleShape,
+                            color = palette.surfaceSoft,
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.danger, modifier = Modifier.padding(8.dp).size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (addOpen) {
+        SubjectEditorDialog(
+            title = "Add Subject",
+            initialName = "",
+            initialColor = "#F36B32",
+            initialPriority = "medium",
+            showPriority = true,
+            onDismiss = { addOpen = false },
+            onSave = { n, c, p ->
+                addOpen = false
+                onAddSubject(n, c, p)
+            },
+        )
+    }
+
+    editTarget?.let { target ->
+        SubjectEditorDialog(
+            title = "Edit Subject",
+            initialName = target.name,
+            initialColor = target.color,
+            initialPriority = target.priority,
+            showPriority = true,
+            onDismiss = { editTarget = null },
+            onSave = { n, c, p ->
+                editTarget = null
+                onUpdateSubject(target.id, n, c, p)
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete Subject?", fontWeight = FontWeight.Bold) },
+            text = { Text("Deleting \"${target.name}\" also removes its study sessions across web and Android.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = target.id
+                    deleteTarget = null
+                    onDeleteSubject(id)
+                }) { Text("Delete", color = palette.danger, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+fun GoalsScreen(
+    userProfile: UserProfile?,
+    onSaveDailyTarget: (Double) -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    val savedTarget = (userProfile?.settings?.studyTargetHours ?: 2.0).coerceIn(1.0, 12.0)
+    var sliderHours by remember(savedTarget) { mutableDoubleStateOf(savedTarget) }
+
+    val todaySec = userProfile?.todaySeconds ?: 0
+    val targetSec = (savedTarget * 3600.0).toInt().coerceAtLeast(1)
+    val pct = (todaySec.toFloat() / targetSec.toFloat()).coerceIn(0f, 1f)
+    val remaining = max(0, targetSec - todaySec)
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        EditorialCard(containerColor = palette.surface) {
+            MonoLabel(text = "Today's Goal Progress")
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatDurationShort(todaySec),
+                    style = TabularMonoStyle.copy(fontSize = 36.sp, fontWeight = FontWeight.Bold),
+                    color = palette.ink,
+                )
+                EditorialPill(
+                    text = "${(pct * 100).roundToInt()}% of ${savedTarget}h",
+                    containerColor = if (pct >= 1f) palette.highlight else palette.surfaceSoft,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            EditorialProgressBar(
+                progress = pct,
+                height = 12.dp,
+                fillColor = if (pct >= 1f) palette.success else palette.accent,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (remaining == 0) "Daily target reached." else "${formatDurationShort(remaining)} remaining today",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.inkMuted,
+            )
+        }
+
+        EditorialCard(containerColor = palette.surfaceSoft) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    MonoLabel(text = "Consistency Streak")
+                    Text("${userProfile?.streak ?: 0} days active", style = MaterialTheme.typography.headlineSmall, color = palette.ink, fontWeight = FontWeight.Bold)
+                }
+                EditorialPill(
+                    text = "${userProfile?.todaySessions ?: 0} sessions today",
+                    containerColor = palette.surface,
+                )
+            }
+        }
+
+        EditorialCard(containerColor = palette.surface) {
+            MonoLabel(text = "Daily Study Target")
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${((sliderHours * 2).roundToInt() / 2.0)} hours / day",
+                style = TabularMonoStyle.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold),
+                color = palette.ink,
+            )
+            Slider(
+                value = sliderHours.toFloat(),
+                onValueChange = { sliderHours = (it * 2).roundToInt() / 2.0 },
+                valueRange = 1f..12f,
+                steps = 21,
+                colors = SliderDefaults.colors(
+                    thumbColor = palette.accent,
+                    activeTrackColor = palette.accent,
+                    inactiveTrackColor = palette.surfaceMuted,
+                ),
+            )
+            Text(
+                text = "Synced directly to your Firebase profile and Android home-screen widget.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.inkMuted,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            ClayButton(
+                onClick = { onSaveDailyTarget((sliderHours * 2).roundToInt() / 2.0) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Save Daily Target", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun HistoryScreen(
+    sessions: List<StudySession>,
+    subjects: List<Subject>,
+) {
+    val palette = FenrirTheme.palette
+    val zone = remember { ZoneId.systemDefault() }
+    val today = remember { LocalDate.now(zone) }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val subjectById = remember(subjects) { subjects.associateBy { it.id } }
+
+    val groupedByDate = remember(sessions) {
+        sessions.groupBy { s ->
+            runCatching { Instant.parse(s.startTime).atZone(zone).toLocalDate() }
+                .getOrElse { today }
+        }.toSortedMap(compareByDescending { it })
+    }
+
+    val expandedDates = remember { mutableStateMapOf(today.toString() to true) }
+    val last30Days = remember(today) { (29 downTo 0).map { today.minusDays(it.toLong()) } }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        EditorialCard(containerColor = palette.surfaceSoft) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MonoLabel(text = "30-Day Activity")
+                EditorialPill(text = "${sessions.size} sessions")
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            val rows = last30Days.chunked(6)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                rows.forEach { weekSlice ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        weekSlice.forEach { day ->
+                            val sec = groupedByDate[day]?.sumOf { it.duration } ?: 0
+                            val bg = when {
+                                sec <= 0 -> palette.surface
+                                sec < 1800 -> palette.accentSoft
+                                sec < 7200 -> palette.accent.copy(alpha = 0.72f)
+                                else -> palette.ink
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(bg)
+                                    .border(1.dp, palette.line.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (groupedByDate.isEmpty()) {
+            EditorialCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Outlined.BarChart, null, tint = palette.inkMuted)
+                    Text("No study sessions recorded yet.", style = MaterialTheme.typography.bodyMedium, color = palette.inkMuted)
+                }
+            }
+        } else {
+            groupedByDate.forEach { (date, daySessions) ->
+                val dateKey = date.toString()
+                val expanded = expandedDates[dateKey] == true
+                val daySeconds = daySessions.sumOf { it.duration }
+                val heading = when (date) {
+                    today -> "Today · $dateKey"
+                    today.minusDays(1) -> "Yesterday · $dateKey"
+                    else -> dateKey
+                }
+
+                EditorialCard(contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedDates[dateKey] = !expanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(heading, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
+                            Text("${daySessions.size} sessions · ${formatDurationShort(daySeconds)}", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+                        }
+                        Icon(
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.inkMuted,
+                        )
+                    }
+
+                    if (expanded) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HairlineDivider()
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            daySessions.sortedByDescending { it.startTime }.forEach { s ->
+                                val sub = subjectById[s.subjectId]
+                                val startLabel = runCatching {
+                                    Instant.parse(s.startTime).atZone(zone).format(timeFormatter)
+                                }.getOrDefault("--:--")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(sub?.color))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(sub?.name ?: "Study", style = MaterialTheme.typography.bodyMedium, color = palette.ink, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            text = "$startLabel · ${s.mode.replaceFirstChar { it.uppercase() }} · Focus ${s.focusScore}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.inkMuted,
+                                        )
+                                    }
+                                    Text(
+                                        text = formatDurationShort(s.duration),
+                                        style = TabularMonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                        color = palette.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    userProfile: UserProfile?,
+    prefs: LocalAppPrefs,
+    onSaveSettings: (UserSettings) -> Unit,
+    onToggleDarkTheme: () -> Unit,
+    onSelectTimerStyle: (TimerFaceStyle) -> Unit,
+    onExport: (Boolean) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val palette = FenrirTheme.palette
+    val activity = LocalContext.current as? Activity
+    val initial = userProfile?.settings ?: UserSettings()
+
+    var pomWork by remember(initial.pomodoroDuration) { mutableStateOf(initial.pomodoroDuration.toString()) }
+    var shortBreak by remember(initial.shortBreakDuration) { mutableStateOf(initial.shortBreakDuration.toString()) }
+    var longBreak by remember(initial.longBreakDuration) { mutableStateOf(initial.longBreakDuration.toString()) }
+    var cycles by remember(initial.cyclesBeforeLongBreak) { mutableStateOf(initial.cyclesBeforeLongBreak.toString()) }
+    var autoStart by remember(initial.autoStartNextPhase) { mutableStateOf(initial.autoStartNextPhase) }
+    var focusSound by remember(initial.focusSound) { mutableStateOf(initial.focusSound) }
+    var sessionAlert by remember(initial.sessionEndAlert) { mutableStateOf(initial.sessionEndAlert) }
+    var breakReminder by remember(initial.breakReminder) { mutableStateOf(initial.breakReminder) }
+    var startPage by remember(initial.startPage) { mutableStateOf(initial.startPage) }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        EditorialCard {
+            MonoLabel(text = "Pomodoro Configuration")
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pomWork,
+                    onValueChange = { pomWork = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Work (min)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = shortBreak,
+                    onValueChange = { shortBreak = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Short Break") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = longBreak,
+                    onValueChange = { longBreak = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Long Break") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = cycles,
+                    onValueChange = { cycles = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Cycles") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingSwitchRow("Session End Alert", sessionAlert) { sessionAlert = it }
+            SettingSwitchRow("Focus Completion Chime", focusSound) { focusSound = it }
+            SettingSwitchRow("Break Reminders", breakReminder) { breakReminder = it }
+            SettingSwitchRow("Auto-Start Next Phase", autoStart) { autoStart = it }
+        }
+
+        EditorialCard {
+            MonoLabel(text = "Appearance & Workspace")
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingSwitchRow("Dark Charcoal Theme", prefs.darkTheme) { onToggleDarkTheme() }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            MonoLabel(text = "Default Fullscreen Face")
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TimerFaceStyle.entries.forEach { face ->
+                    val active = TimerFaceStyle.fromId(prefs.timerStyle) == face
+                    Surface(
+                        onClick = { onSelectTimerStyle(face) },
+                        shape = CircleShape,
+                        color = if (active) palette.highlight else palette.surfaceSoft,
+                        border = BorderStroke(1.dp, if (active) palette.line else palette.lineSubtle),
+                    ) {
+                        Text(face.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            MonoLabel(text = "Default Start Page")
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StartPagePreference.entries.forEach { pref ->
+                    val active = startPage == pref.id
+                    Surface(
+                        onClick = { startPage = pref.id },
+                        shape = CircleShape,
+                        color = if (active) palette.highlight else palette.surfaceSoft,
+                        border = BorderStroke(1.dp, if (active) palette.line else palette.lineSubtle),
+                    ) {
+                        Text(pref.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                    }
+                }
+            }
+        }
+
+        ClayButton(
+            onClick = {
+                onSaveSettings(
+                    initial.copy(
+                        pomodoroDuration = (pomWork.toIntOrNull() ?: 25).coerceIn(1, 240),
+                        shortBreakDuration = (shortBreak.toIntOrNull() ?: 5).coerceIn(1, 60),
+                        longBreakDuration = (longBreak.toIntOrNull() ?: 15).coerceIn(1, 90),
+                        cyclesBeforeLongBreak = (cycles.toIntOrNull() ?: 4).coerceIn(1, 12),
+                        autoStartNextPhase = autoStart,
+                        focusSound = focusSound,
+                        sessionEndAlert = sessionAlert,
+                        breakReminder = breakReminder,
+                        pewCatEnabled = initial.pewCatEnabled,
+                        timerFace = prefs.timerStyle,
+                        startPage = startPage,
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save Settings to Cloud", fontWeight = FontWeight.SemiBold)
+        }
+
+        EditorialCard(containerColor = palette.surfaceSoft) {
+            MonoLabel(text = "Session Data Export")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                EditorialOutlinedButton(
+                    onClick = { if (activity != null) onExport(false) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Export CSV") }
+                EditorialOutlinedButton(
+                    onClick = { if (activity != null) onExport(true) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Export JSON") }
+            }
+        }
+
+        EditorialOutlinedButton(
+            onClick = onSignOut,
+            modifier = Modifier.fillMaxWidth(),
+            borderColor = palette.danger,
+            contentColor = palette.danger,
+        ) {
+            Text("Sign Out", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = FenrirTheme.palette.ink)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
