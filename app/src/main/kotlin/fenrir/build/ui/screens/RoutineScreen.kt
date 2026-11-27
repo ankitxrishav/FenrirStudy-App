@@ -1,10 +1,14 @@
 package fenrir.build.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,11 +44,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -54,17 +60,22 @@ import androidx.compose.ui.unit.sp
 import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitCategory
 import fenrir.build.data.model.HabitLog
+import fenrir.build.data.model.StudyTodo
+import fenrir.build.data.model.Subject
 import fenrir.build.ui.theme.ClayButton
 import fenrir.build.ui.theme.EditorialCard
+import fenrir.build.ui.theme.EditorialOutlinedButton
 import fenrir.build.ui.theme.EditorialPill
 import fenrir.build.ui.theme.EditorialProgressBar
 import fenrir.build.ui.theme.FenrirTheme
 import fenrir.build.ui.theme.MonoLabel
 import fenrir.build.ui.theme.SectionHeader
 import fenrir.build.ui.theme.TabularMonoStyle
+import fenrir.build.ui.theme.parseHexColor
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 private fun categoryIcon(cat: HabitCategory): ImageVector = when (cat) {
     HabitCategory.EXERCISE -> Icons.Outlined.FitnessCenter
@@ -75,6 +86,7 @@ private fun categoryIcon(cat: HabitCategory): ImageVector = when (cat) {
     HabitCategory.CUSTOM -> Icons.Outlined.RadioButtonChecked
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoutineScreen(
     habits: List<Habit>,
@@ -84,11 +96,19 @@ fun RoutineScreen(
     onEditHabit: (String, String, String, String, List<Int>, String?, String?) -> Unit,
     onDeleteHabit: (String) -> Unit,
     onMoveHabit: (Habit, Boolean) -> Unit,
+    subjects: List<Subject> = emptyList(),
+    studyTodos: List<StudyTodo> = emptyList(),
+    onAddTodo: (String, String, String) -> Unit = { _, _, _ -> },
+    onToggleTodo: (String) -> Unit = {},
+    onDeleteTodo: (String) -> Unit = {},
+    onMoveUnfinishedToTomorrow: (String) -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val today = remember { LocalDate.now() }
     var selectedDate by remember { mutableStateOf(today) }
+    var routineTab by remember { mutableIntStateOf(0) }
     var dialogOpen by remember { mutableStateOf(false) }
+    var todoDialogOpen by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Habit?>(null) }
 
     val dateKey = selectedDate.toString()
@@ -111,22 +131,46 @@ fun RoutineScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SectionHeader(
-            eyebrow = "Daily Routine",
-            title = "Habits",
+            eyebrow = "Daily Routine & Planner",
+            title = if (routineTab == 0) "Habits" else "Subject To-Dos",
             trailing = {
                 ClayButton(
                     onClick = {
-                        editTarget = null
-                        dialogOpen = true
+                        if (routineTab == 0) {
+                            editTarget = null
+                            dialogOpen = true
+                        } else if (routineTab == 0) {
+                            todoDialogOpen = true
+                        }
                     },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Add Habit", fontWeight = FontWeight.SemiBold)
+                    Text(if (routineTab == 0) "Add Habit" else "Add Task", fontWeight = FontWeight.SemiBold)
                 }
             },
         )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Habits", "To-Dos").forEachIndexed { idx, lbl ->
+                val active = routineTab == idx
+                Surface(
+                    onClick = { routineTab = idx },
+                    shape = CircleShape,
+                    color = if (active) palette.ink else palette.surface,
+                    border = BorderStroke(1.dp, palette.line),
+                ) {
+                    Text(
+                        text = lbl,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (active) palette.surface else palette.ink,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
 
         val dateFmt = remember { DateTimeFormatter.ofPattern("EEE") }
         Row(
@@ -167,7 +211,106 @@ fun RoutineScreen(
             }
         }
 
-        if (scheduled.isNotEmpty()) {
+        if (routineTab == 1) {
+            val dayTodos = remember(studyTodos, dateKey) { studyTodos.filter { it.dateKey == dateKey } }
+            val todosDone = dayTodos.count { it.completed }
+            val todoPct = if (dayTodos.isNotEmpty()) ((todosDone.toFloat() / dayTodos.size) * 100f).roundToInt() else 0
+            val subjectMap = remember(subjects) { subjects.associateBy { it.id } }
+
+            EditorialCard(containerColor = palette.surface, contentPadding = PaddingValues(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            MonoLabel(text = "Achievement Rate")
+                            Text("$todosDone/${dayTodos.size} tasks ($todoPct%)", style = MaterialTheme.typography.titleLarge, color = palette.ink)
+                        }
+                        if (dayTodos.any { !it.completed }) {
+                            EditorialOutlinedButton(
+                                onClick = { onMoveUnfinishedToTomorrow(dateKey) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Carry Over", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (dayTodos.isNotEmpty()) {
+                        EditorialProgressBar(
+                            progress = todosDone.toFloat() / dayTodos.size.toFloat(),
+                            fillColor = if (todosDone == dayTodos.size) palette.success else palette.accent,
+                        )
+                    }
+                }
+            }
+
+            if (dayTodos.isEmpty()) {
+                EditorialCard(containerColor = palette.surfaceSoft) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("No subject to-dos for $dateKey", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                        ClayButton(onClick = { todoDialogOpen = true }) {
+                            Text("Add First Task", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else if (routineTab == 0) {
+                dayTodos.forEach { todo ->
+                    val sub = subjectMap[todo.subjectId]
+                    EditorialCard(
+                        containerColor = if (todo.completed) palette.surfaceSoft else palette.surface,
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                onClick = { onToggleTodo(todo.id) },
+                                shape = CircleShape,
+                                color = if (todo.completed) palette.success else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, palette.line),
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (todo.completed) {
+                                        Icon(Icons.Outlined.Check, null, tint = palette.surface, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = todo.text,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (todo.completed) palette.inkMuted else palette.ink,
+                                    textDecoration = if (todo.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (sub != null) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(parseHexColor(sub.color)))
+                                    }
+                                    Text(sub?.name ?: "General", style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                                }
+                            }
+                            Surface(
+                                onClick = { onDeleteTodo(todo.id) },
+                                shape = CircleShape,
+                                color = palette.surfaceSoft,
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.danger, modifier = Modifier.padding(7.dp).size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (scheduled.isNotEmpty()) {
             EditorialCard(containerColor = palette.surface, contentPadding = PaddingValues(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -192,7 +335,7 @@ fun RoutineScreen(
             }
         }
 
-        if (scheduled.isEmpty()) {
+        if (routineTab == 0 && scheduled.isEmpty()) {
             EditorialCard(containerColor = palette.surfaceSoft) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
@@ -208,7 +351,7 @@ fun RoutineScreen(
                     ) { Text("Add First Habit", fontWeight = FontWeight.SemiBold) }
                 }
             }
-        } else {
+        } else if (routineTab == 0) {
             scheduled.forEachIndexed { idx, habit ->
                 val done = habit.id in completedSet
                 val outsideWindow = remember(habit, isToday) {
@@ -331,6 +474,57 @@ fun RoutineScreen(
                     onAddHabit(n, cat, freq, days, st, et)
                 }
                 dialogOpen = false
+            },
+        )
+    }
+
+    if (todoDialogOpen) {
+        val activeSubs = subjects.filter { !it.archived }
+        var taskText by remember { mutableStateOf("") }
+        var subId by remember { mutableStateOf(activeSubs.firstOrNull()?.id ?: "general") }
+        AlertDialog(
+            onDismissRequest = { todoDialogOpen = false },
+            title = { Text("Add Subject Task ($dateKey)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = taskText,
+                        onValueChange = { taskText = it },
+                        label = { Text("Task description") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (activeSubs.isNotEmpty()) {
+                        MonoLabel(text = "Subject")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            activeSubs.forEach { sub ->
+                                val chosen = sub.id == subId
+                                Surface(
+                                    onClick = { subId = sub.id },
+                                    shape = CircleShape,
+                                    color = if (chosen) palette.highlight else palette.surfaceSoft,
+                                    border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
+                                ) {
+                                    Text(sub.name, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                ClayButton(
+                    onClick = {
+                        if (taskText.isNotBlank()) {
+                            onAddTodo(subId, taskText.trim(), dateKey)
+                            todoDialogOpen = false
+                        }
+                    },
+                    enabled = taskText.isNotBlank(),
+                ) { Text("Add Task", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { todoDialogOpen = false }) { Text("Cancel") }
             },
         )
     }

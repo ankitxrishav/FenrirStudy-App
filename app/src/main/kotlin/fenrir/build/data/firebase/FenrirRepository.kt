@@ -8,6 +8,9 @@ import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import fenrir.build.data.model.AccountabilityPair
+import fenrir.build.data.model.BreakLog
+import fenrir.build.data.model.DayMetaRecord
+import fenrir.build.data.model.DdayItem
 import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitLog
 import fenrir.build.data.model.ReplyQuote
@@ -21,6 +24,7 @@ import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerState
 import fenrir.build.data.model.UserProfile
@@ -28,9 +32,12 @@ import fenrir.build.data.model.UserSettings
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 import kotlin.math.max
@@ -185,12 +192,13 @@ class FenrirRepository {
         uid: String,
         selectedSubjectId: String?,
         targetHours: Double = 2.0,
+        dayMeta: Map<String, DayMetaRecord> = emptyMap(),
     ): PeriodicStats {
         val snap = firestore.collection("sessions").whereEqualTo("userId", uid).get().await()
         val allSessions = snap.documents.mapNotNull { it.toStudySession() }
         val nowMs = System.currentTimeMillis()
         val summary = StudyTimeEngine.computePeriodicStats(allSessions, selectedSubjectId, nowMs)
-        val fullStats = StudyTimeEngine.computeStudyStatistics(allSessions, emptyList(), targetHours, nowMs)
+        val fullStats = StudyTimeEngine.computeStudyStatistics(allSessions, emptyList(), targetHours, nowMs, dayMeta = dayMeta)
 
         val stats = PeriodicStats(
             todaySeconds = summary.todaySeconds,
@@ -229,6 +237,97 @@ class FenrirRepository {
             firestore.collection("users").document(uid).set(streakUpdates, SetOptions.merge()).await()
         }
         return stats
+    }
+
+    suspend fun updateDdays(uid: String, ddays: List<DdayItem>, mainDdayId: String?) {
+        val payload = ddays.map {
+            mapOf("id" to it.id, "title" to it.title, "targetDate" to it.targetDate)
+        }
+        firestore.collection("users").document(uid)
+            .set(mapOf("ddays" to payload, "mainDdayId" to mainDdayId), SetOptions.merge())
+            .await()
+    }
+
+    suspend fun updateStudyTodos(uid: String, todos: List<StudyTodo>) {
+        val payload = todos.map { t ->
+            buildMap<String, Any?> {
+                put("id", t.id)
+                put("subjectId", t.subjectId)
+                put("text", t.text)
+                put("dateKey", t.dateKey)
+                put("completed", t.completed)
+                if (t.estimatedMinutes != null) put("estimatedMinutes", t.estimatedMinutes)
+                put("createdAt", t.createdAt)
+                if (t.completedAt != null) put("completedAt", t.completedAt)
+            }
+        }
+        firestore.collection("users").document(uid)
+            .set(mapOf("studyTodos" to payload), SetOptions.merge())
+            .await()
+    }
+
+    suspend fun updateDayMeta(uid: String, dayMeta: Map<String, DayMetaRecord>) {
+        val payload = dayMeta.mapValues { (_, rec) ->
+            mapOf(
+                "isDayOff" to rec.isDayOff,
+                "dayOffReason" to rec.dayOffReason,
+                "closingRating" to rec.closingRating,
+                "closingComment" to rec.closingComment,
+                "breaks" to rec.breaks.map { b ->
+                    mapOf(
+                        "id" to b.id,
+                        "dateKey" to b.dateKey,
+                        "startTime" to b.startTime,
+                        "endTime" to b.endTime,
+                        "durationSeconds" to b.durationSeconds,
+                        "tag" to b.tag,
+                    )
+                },
+            )
+        }
+        firestore.collection("users").document(uid)
+            .set(mapOf("dayMeta" to payload), SetOptions.merge())
+            .await()
+    }
+
+    suspend fun addManualStudySession(
+        uid: String,
+        subjectId: String,
+        dateKey: String,
+        startHhMm: String,
+        endHhMm: String,
+    ): Boolean {
+        if (subjectId.isBlank()) return false
+        val date = runCatching { LocalDate.parse(dateKey) }.getOrNull() ?: return false
+        val startTime = runCatching { LocalTime.parse(startHhMm.padStart(5, '0')) }.getOrNull() ?: return false
+        val endTime = runCatching { LocalTime.parse(endHhMm.padStart(5, '0')) }.getOrNull() ?: return false
+        val zone = ZoneId.systemDefault()
+        val startInst = LocalDateTime.of(date, startTime).atZone(zone).toInstant()
+        val endInst = LocalDateTime.of(date, endTime).atZone(zone).toInstant()
+        val durationSec = ((endInst.toEpochMilli() - startInst.toEpochMilli()) / 1000L).toInt()
+        if (durationSec < 60 || durationSec > 9 * 3600) return false
+
+        val manualId = "man_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}"
+        val docId = "${uid}_${manualId}"
+        val sIso = startInst.toString()
+        val eIso = endInst.toString()
+        firestore.collection("sessions").document(docId).set(
+            mapOf(
+                "userId" to uid,
+                "subjectId" to subjectId,
+                "mode" to "stopwatch",
+                "source" to "manual",
+                "startTime" to sIso,
+                "endTime" to eIso,
+                "duration" to durationSec,
+                "pauseCount" to 0,
+                "status" to "completed",
+                "focusScore" to 100,
+                "segments" to listOf(mapOf("startTime" to sIso, "endTime" to eIso)),
+                "clientSessionId" to manualId,
+            )
+        ).await()
+        return true
     }
 
     // ---- Timer State ----
@@ -665,7 +764,7 @@ class FenrirRepository {
                 trySend(list)
             }
         awaitClose { reg.remove() }
-    }
+    }.distinctUntilChanged()
 
     fun observeRoomMessages(roomId: String): Flow<List<RoomMessage>> = callbackFlow {
         val reg = firestore.collection("rooms").document(roomId).collection("messages")
@@ -717,7 +816,7 @@ class FenrirRepository {
         awaitClose { reg.remove() }
     }
 
-    suspend fun fetchRecentMemberSessions(memberIds: List<String>, lookbackDays: Int = 16): List<StudySession> {
+    suspend fun fetchRecentMemberSessions(memberIds: List<String>, lookbackDays: Int = 60): List<StudySession> {
         if (memberIds.isEmpty()) return emptyList()
         val lookbackIso = LocalDate.now().minusDays(lookbackDays.toLong())
             .atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
@@ -1166,6 +1265,9 @@ class FenrirRepository {
                 .sortedByDescending { (it["seconds"] as Int) }
         } else emptyList()
 
+        val mainDday = StudyTimeEngine.pickMainDday(userProfile?.ddays ?: emptyList(), userProfile?.mainDdayId)
+        val isDayOffToday = userProfile?.dayMeta?.get(keys.todayDateKey)?.isDayOff == true
+
         val update = mapOf(
             "status" to memberStatus,
             "lastSeen" to Instant.ofEpochMilli(nowMs).toString(),
@@ -1191,6 +1293,9 @@ class FenrirRepository {
             "todayStatsDate" to keys.todayDateKey,
             "weeklyStatsKey" to keys.weekKey,
             "monthlyStatsKey" to keys.monthKey,
+            "isDayOffToday" to isDayOffToday,
+            "mainDdayTitle" to mainDday?.title,
+            "mainDdayDate" to mainDday?.targetDate,
         )
 
         runCatching {

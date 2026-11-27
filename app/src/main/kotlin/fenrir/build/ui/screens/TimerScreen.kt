@@ -26,6 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Pause
@@ -33,12 +35,15 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,22 +57,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fenrir.build.data.model.SUBJECT_COLORS
 import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.TimerState
+import fenrir.build.data.model.UserProfile
+import fenrir.build.service.AmbientSoundPreset
 import fenrir.build.ui.theme.ClayButton
 import fenrir.build.ui.theme.EditorialCard
 import fenrir.build.ui.theme.EditorialOutlinedButton
+import fenrir.build.ui.theme.EditorialPill
 import fenrir.build.ui.theme.FenrirTheme
 import fenrir.build.ui.theme.HairlineDivider
 import fenrir.build.ui.theme.MonoLabel
 import fenrir.build.ui.theme.SectionHeader
 import fenrir.build.ui.theme.parseHexColor
 import fenrir.build.ui.timer.TimerPresentation
+import java.time.LocalDate
+import kotlin.math.roundToInt
 
 private val PRESETS = listOf(15, 25, 45, 60)
 
@@ -96,6 +108,14 @@ fun TimerScreen(
     onOpenFullscreen: () -> Unit,
     onOpenRoom: () -> Unit,
     onOpenFocusGuard: () -> Unit,
+    userProfile: UserProfile? = null,
+    ambientPreset: AmbientSoundPreset = AmbientSoundPreset.OFF,
+    ambientVolume: Float = 0.35f,
+    onSelectAmbient: (AmbientSoundPreset) -> Unit = {},
+    onSetAmbientVolume: (Float) -> Unit = {},
+    onToggleTodo: (String) -> Unit = {},
+    onOpenRoutineTodos: () -> Unit = {},
+    onOpenGoalsDday: () -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val activeSubs = subjects.filter { !it.archived }
@@ -131,6 +151,29 @@ fun TimerScreen(
                 }
             },
         )
+
+        val mainDday = remember(userProfile?.ddays, userProfile?.mainDdayId) {
+            StudyTimeEngine.pickMainDday(userProfile?.ddays ?: emptyList(), userProfile?.mainDdayId)
+        }
+        if (mainDday != null) {
+            val badge = StudyTimeEngine.formatDdayBadge(mainDday.targetDate).second
+            Surface(
+                onClick = onOpenGoalsDday,
+                shape = CircleShape,
+                color = palette.highlight,
+                border = BorderStroke(1.dp, palette.line),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Outlined.CalendarToday, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                    Text(badge, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = palette.ink)
+                    Text(mainDday.title, style = MaterialTheme.typography.bodySmall, color = palette.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
 
         EditorialCard(
             containerColor = palette.surface,
@@ -355,6 +398,59 @@ fun TimerScreen(
                     }
                 }
 
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Outlined.VolumeUp, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            MonoLabel(text = "Ambient Sound")
+                        }
+                        if (ambientPreset != AmbientSoundPreset.OFF) {
+                            MonoLabel(text = "${(ambientVolume * 100).roundToInt()}%")
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AmbientSoundPreset.entries.forEach { preset ->
+                            val selected = ambientPreset == preset
+                            Surface(
+                                onClick = { onSelectAmbient(preset) },
+                                shape = CircleShape,
+                                color = if (selected) palette.ink else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, if (selected) palette.line else palette.lineSubtle),
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) palette.surface else palette.ink,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (ambientPreset != AmbientSoundPreset.OFF) {
+                        Slider(
+                            value = ambientVolume,
+                            onValueChange = onSetAmbientVolume,
+                            valueRange = 0.05f..1.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = palette.accent,
+                                activeTrackColor = palette.accent,
+                                inactiveTrackColor = palette.surfaceMuted,
+                            ),
+                        )
+                    }
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -469,6 +565,84 @@ fun TimerScreen(
                     )
                 }
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, tint = palette.ink)
+            }
+        }
+
+        val todayKey = remember { LocalDate.now().toString() }
+        val todayTodos = remember(userProfile?.studyTodos, todayKey) {
+            (userProfile?.studyTodos ?: emptyList()).filter { it.dateKey == todayKey }
+        }
+        val subjectMap = remember(subjects) { subjects.associateBy { it.id } }
+        EditorialCard(
+            containerColor = palette.surface,
+            contentPadding = PaddingValues(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MonoLabel(text = "Today's Subject To-Dos")
+                        if (todayTodos.isNotEmpty()) {
+                            EditorialPill(
+                                text = "${todayTodos.count { it.completed }}/${todayTodos.size}",
+                                containerColor = palette.highlight,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onOpenRoutineTodos) {
+                        Text("Manage", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (todayTodos.isEmpty()) {
+                    Text(
+                        text = "No tasks queued today. Add checklists in Routine → To-Dos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                    )
+                } else {
+                    todayTodos.take(6).forEach { todo ->
+                        val sub = subjectMap[todo.subjectId]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleTodo(todo.id) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (todo.completed) palette.success else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, palette.line),
+                                modifier = Modifier.size(22.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (todo.completed) {
+                                        Icon(Icons.Outlined.Check, null, tint = palette.surface, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                            if (sub != null) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(parseHexColor(sub.color)))
+                            }
+                            Text(
+                                text = todo.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (todo.completed) palette.inkMuted else palette.ink,
+                                textDecoration = if (todo.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (sub != null) {
+                                Text(sub.name, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

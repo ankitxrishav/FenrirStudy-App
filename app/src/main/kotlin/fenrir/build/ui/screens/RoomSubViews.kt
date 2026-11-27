@@ -676,6 +676,9 @@ fun RoomAnalyticsTab(
     val dayTotals = remember(recentSessions) {
         StudyTimeEngine.sliceSessionsByDate(recentSessions, 14).associate { it.first.toString() to it.second }
     }
+    val roomInsights = remember(recentSessions, subjects) {
+        StudyTimeEngine.computeStudyStatistics(recentSessions, subjects, 2.0, nowMs)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         EditorialCard(containerColor = palette.surface) {
@@ -684,6 +687,10 @@ fun RoomAnalyticsTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     StatMiniTile("Today (Room)", formatDurationShort(totalToday), Modifier.weight(1f))
                     StatMiniTile("This Week", formatDurationShort(totalWeek), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatMiniTile("Avg Block", formatDurationShort(roomInsights.avgContinuousSeconds), Modifier.weight(1f))
+                    StatMiniTile("Longest Block", formatDurationShort(roomInsights.maxContinuousSeconds), Modifier.weight(1f))
                 }
                 MonoLabel(text = "Last 14 Days Activity")
                 Row(
@@ -707,6 +714,45 @@ fun RoomAnalyticsTab(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(fill)
                         )
+                    }
+                }
+            }
+        }
+
+        EditorialCard(containerColor = palette.surface) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MonoLabel(text = "20-Min Continuous Focus Histogram")
+                val maxHist = (roomInsights.focusHistogram.maxOfOrNull { it.count } ?: 1).coerceAtLeast(1)
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(92.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    roomInsights.focusHistogram.forEach { b ->
+                        val frac = if (b.count > 0) (b.count.toFloat() / maxHist).coerceIn(0.14f, 1f) else 0.06f
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            if (b.count > 0) {
+                                Text(b.count.toString(), style = TabularMonoStyle.copy(fontSize = 10.sp), color = palette.ink)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height((60f * frac).dp)
+                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                    .background(if (b.count > 0) palette.accent else palette.surfaceMuted)
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = b.label.replace("0–", ""),
+                                style = TabularMonoStyle.copy(fontSize = 8.sp),
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

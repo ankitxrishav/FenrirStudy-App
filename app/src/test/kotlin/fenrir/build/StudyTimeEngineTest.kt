@@ -1,9 +1,12 @@
 package fenrir.build
 
+import fenrir.build.data.model.BreakLog
+import fenrir.build.data.model.DayMetaRecord
 import fenrir.build.data.model.RoomMember
 import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerState
 import org.junit.Assert.assertEquals
@@ -16,6 +19,7 @@ import java.time.ZoneId
 class StudyTimeEngineTest {
     private val zone: ZoneId = ZoneId.of("Asia/Kolkata")
     private val mathSub = Subject(id = "sub-math", userId = "u1", name = "Mathematics")
+    private val physSub = Subject(id = "sub-phys", userId = "u1", name = "Physics")
 
     private fun localMs(y: Int, m: Int, d: Int, h: Int = 0, min: Int = 0, sec: Int = 0): Long =
         LocalDateTime.of(y, m, d, h, min, sec).atZone(zone).toInstant().toEpochMilli()
@@ -143,5 +147,51 @@ class StudyTimeEngineTest {
         val (weekSec, weekSess) = StudyTimeEngine.getEffectiveMemberPeriodStats(member, "weekly", now, zone)
         assertEquals(10800 + 1200, weekSec)
         assertEquals(2, weekSess)
+    }
+
+    @Test
+    fun yptAdvancedAnalyticsComputeHistogramDayOffStreakStartEndAndCsv() {
+        val s25 = StudySession(
+            id = "d25", userId = "u1", subjectId = "sub-math", mode = "pomodoro",
+            startTime = iso(2026, 11, 25, 8, 0), endTime = iso(2026, 11, 25, 9, 15), duration = 75 * 60, status = "completed",
+        )
+        val s27a = StudySession(
+            id = "d27a", userId = "u1", subjectId = "sub-math", mode = "stopwatch",
+            startTime = iso(2026, 11, 27, 8, 30), endTime = iso(2026, 11, 27, 9, 0), duration = 30 * 60, status = "stopped",
+        )
+        val s27b = StudySession(
+            id = "d27b", userId = "u1", subjectId = "sub-phys", mode = "stopwatch",
+            startTime = iso(2026, 11, 27, 9, 20), endTime = iso(2026, 11, 27, 11, 30), duration = 130 * 60, status = "stopped",
+        )
+        val dayMeta = mapOf(
+            "2026-11-26" to DayMetaRecord(isDayOff = true, dayOffReason = "Rest"),
+            "2026-11-27" to DayMetaRecord(
+                closingRating = 5,
+                breaks = listOf(BreakLog("b1", "2026-11-27", iso(2026, 11, 27, 9, 0), iso(2026, 11, 27, 9, 20), 1200, "Meal")),
+            ),
+        )
+        val todos = listOf(
+            StudyTodo("t1", "sub-math", "Ch1", "2026-11-27", completed = true),
+            StudyTodo("t2", "sub-phys", "Ch2", "2026-11-27", completed = false),
+        )
+        val now = localMs(2026, 11, 27, 15, 0)
+        val stats = StudyTimeEngine.computeStudyStatistics(listOf(s25, s27a, s27b), listOf(mathSub, physSub), 1.0, now, zone, dayMeta, todos)
+
+        assertEquals(2, stats.currentStreak)
+        assertEquals(1, stats.dayOffCount30d)
+        assertEquals(2, stats.studiedDays30d)
+        assertEquals(130 * 60, stats.maxContinuousSeconds)
+        assertEquals(1, stats.focusHistogram[1].count)
+        assertEquals(1, stats.focusHistogram[3].count)
+        assertEquals(1, stats.focusHistogram[6].count)
+        assertEquals(1200, stats.todayBreakSeconds)
+        assertEquals("Meal", stats.breaksByTag.firstOrNull()?.tag)
+        assertEquals("08:15", StudyTimeEngine.formatMinuteOfDay(stats.avgStartMinuteOfDay))
+        assertEquals(50, stats.todayTodoAchievementPct)
+        assertEquals(2, stats.thresholdRates120d.first().dayCount)
+        assertEquals("D-10", StudyTimeEngine.formatDdayBadge("2026-12-07", "2026-11-27").second)
+
+        val csv = StudyTimeEngine.buildStudyReportCsv(listOf(s25, s27a, s27b), listOf(mathSub, physSub), dayMeta, zone)
+        assertTrue(csv.contains("2026-11-27,\"Physics\""))
     }
 }

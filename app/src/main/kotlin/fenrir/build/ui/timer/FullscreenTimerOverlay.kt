@@ -13,6 +13,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,11 +57,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import fenrir.build.data.model.FullscreenTone
 import fenrir.build.data.model.TimerFaceStyle
+import fenrir.build.service.AmbientSoundPreset
 import fenrir.build.ui.theme.ClayButton
 import fenrir.build.ui.theme.FenrirTheme
 import fenrir.build.ui.theme.MonoLabel
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FullscreenTimerOverlay(
     contextLabel: String,
@@ -80,6 +86,10 @@ fun FullscreenTimerOverlay(
     onStopAndSave: (() -> Unit)?,
     onReset: () -> Unit,
     onExit: () -> Unit,
+    ambientPreset: AmbientSoundPreset = AmbientSoundPreset.OFF,
+    ambientVolume: Float = 0.35f,
+    onSelectAmbient: (AmbientSoundPreset) -> Unit = {},
+    onSetAmbientVolume: (Float) -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val view = LocalView.current
@@ -450,6 +460,44 @@ fun FullscreenTimerOverlay(
                                     )
                                 }
                             }
+                        }
+
+                        MonoLabel(
+                            text = "Ambient Sound",
+                            color = if (isCharcoal) Color(0xFFA49B8F) else palette.inkMuted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AmbientSoundPreset.entries.forEach { preset ->
+                                val selected = ambientPreset == preset
+                                Surface(
+                                    onClick = { onSelectAmbient(preset) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) palette.accent else pillBg,
+                                    border = BorderStroke(1.dp, if (selected) palette.line else pillBorder.copy(alpha = 0.4f)),
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) Color(0xFF171513) else fgColor,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (ambientPreset != AmbientSoundPreset.OFF) {
+                            Slider(
+                                value = ambientVolume,
+                                onValueChange = onSetAmbientVolume,
+                                valueRange = 0.05f..1.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.accent,
+                                    activeTrackColor = palette.accent,
+                                ),
+                            )
                         }
                     }
                 }

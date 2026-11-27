@@ -174,6 +174,9 @@ private fun FenrirAppRoot(
     val sharedBreakDur by viewModel.sharedBreakDurInput.collectAsState()
     val fullscreenContext by viewModel.fullscreenContext.collectAsState()
     val initialTabResolved by viewModel.initialTabResolved.collectAsState()
+    val ambientPreset by viewModel.ambientPreset.collectAsState()
+    val ambientVolume by viewModel.ambientVolume.collectAsState()
+    val wakeNudgeCooldowns by viewModel.wakeNudgeCooldowns.collectAsState()
 
     var currentTab by remember { mutableStateOf(TopTab.ROOM) }
     var appliedInitialTab by remember { mutableStateOf(false) }
@@ -359,10 +362,21 @@ private fun FenrirAppRoot(
                             userProfile = userProfile,
                             sessions = sessions,
                             onSaveDailyTarget = { viewModel.saveDailyTargetHours(it) },
+                            onAddDday = { t, d -> viewModel.addDday(t, d) },
+                            onPinDday = { viewModel.pinMainDday(it) },
+                            onDeleteDday = { viewModel.deleteDday(it) },
                         )
                         SecondaryRoute.HISTORY -> HistoryScreen(
                             sessions = sessions,
                             subjects = subjects,
+                            dayMeta = userProfile?.dayMeta ?: emptyMap(),
+                            targetHours = userProfile?.settings?.studyTargetHours ?: 2.0,
+                            ddays = userProfile?.ddays ?: emptyList(),
+                            onToggleDayOff = { dk, off, reason -> viewModel.toggleDayOff(dk, off, reason) },
+                            onSaveDiary = { dk, r, c -> viewModel.saveClosingDiary(dk, r, c) },
+                            onAddBreakLog = { dk, st, et, tag -> viewModel.addBreakLog(dk, st, et, tag) },
+                            onAddManualSession = { sid, dk, st, et -> viewModel.addManualStudySession(sid, dk, st, et) },
+                            onExportCsv = { if (activity != null) viewModel.shareYptStudyReportCsv(activity) },
                         )
                         SecondaryRoute.SETTINGS -> SettingsScreen(
                             userProfile = userProfile,
@@ -429,6 +443,8 @@ private fun FenrirAppRoot(
                             onPairUp = { viewModel.pairUp(it) },
                             onUnpair = { viewModel.unpair(it) },
                             onToggleSessionReaction = { sid, e, own -> viewModel.toggleSessionReaction(sid, e, own) },
+                            nudgeCooldowns = wakeNudgeCooldowns,
+                            onWakeNudge = { viewModel.sendWakeNudge(it) },
                         )
                         TopTab.TIMER -> TimerScreen(
                             displaySeconds = displaySeconds,
@@ -453,6 +469,14 @@ private fun FenrirAppRoot(
                             onOpenFullscreen = { viewModel.openFullscreen(FullscreenContext.PERSONAL) },
                             onOpenRoom = { currentTab = TopTab.ROOM },
                             onOpenFocusGuard = { secondaryRoute = SecondaryRoute.FOCUS_GUARD },
+                            userProfile = userProfile,
+                            ambientPreset = ambientPreset,
+                            ambientVolume = ambientVolume,
+                            onSelectAmbient = { viewModel.selectAmbientPreset(it) },
+                            onSetAmbientVolume = { viewModel.setAmbientVolume(it) },
+                            onToggleTodo = { viewModel.toggleStudyTodo(it) },
+                            onOpenRoutineTodos = { currentTab = TopTab.ROUTINE },
+                            onOpenGoalsDday = { secondaryRoute = SecondaryRoute.GOALS },
                         )
                         TopTab.OVERVIEW -> DashboardScreen(
                             userProfile = userProfile,
@@ -465,6 +489,7 @@ private fun FenrirAppRoot(
                             onOpenTimer = { currentTab = TopTab.TIMER },
                             onOpenSubjects = { secondaryRoute = SecondaryRoute.SUBJECTS },
                             onOpenHistory = { secondaryRoute = SecondaryRoute.HISTORY },
+                            onExportCsvReport = { if (activity != null) viewModel.shareYptStudyReportCsv(activity) },
                         )
                         TopTab.ROUTINE -> RoutineScreen(
                             habits = habits,
@@ -474,6 +499,12 @@ private fun FenrirAppRoot(
                             onEditHabit = { id, n, cat, f, days, st, et -> viewModel.editHabit(id, n, cat, f, days, st, et) },
                             onDeleteHabit = { viewModel.deleteHabit(it) },
                             onMoveHabit = { h, up -> viewModel.moveHabit(h, up) },
+                            subjects = subjects,
+                            studyTodos = userProfile?.studyTodos ?: emptyList(),
+                            onAddTodo = { sid, text, dk -> viewModel.addStudyTodo(sid, text, dk) },
+                            onToggleTodo = { viewModel.toggleStudyTodo(it) },
+                            onDeleteTodo = { viewModel.deleteStudyTodo(it) },
+                            onMoveUnfinishedToTomorrow = { viewModel.moveUnfinishedTodosToTomorrow(it) },
                         )
                         TopTab.MORE -> MoreHubScreen(
                             userProfile = userProfile,
@@ -524,6 +555,10 @@ private fun FenrirAppRoot(
                     onStopAndSave = if (sfRunning || sfPaused) ({ viewModel.endSharedFocus() }) else null,
                     onReset = { viewModel.endSharedFocus() },
                     onExit = { viewModel.closeFullscreen() },
+                    ambientPreset = ambientPreset,
+                    ambientVolume = ambientVolume,
+                    onSelectAmbient = { viewModel.selectAmbientPreset(it) },
+                    onSetAmbientVolume = { viewModel.setAmbientVolume(it) },
                 )
             } else {
                 val activeSubName = subjects.firstOrNull { it.id == (selectedSubjectId ?: timerState?.subjectId) }?.name
@@ -556,6 +591,10 @@ private fun FenrirAppRoot(
                     onStopAndSave = if (timerStatus == "running" || timerStatus == "paused") ({ viewModel.stopAndSaveTimer("stopped") }) else null,
                     onReset = { viewModel.resetTimer() },
                     onExit = { viewModel.closeFullscreen() },
+                    ambientPreset = ambientPreset,
+                    ambientVolume = ambientVolume,
+                    onSelectAmbient = { viewModel.selectAmbientPreset(it) },
+                    onSetAmbientVolume = { viewModel.setAmbientVolume(it) },
                 )
             }
         }

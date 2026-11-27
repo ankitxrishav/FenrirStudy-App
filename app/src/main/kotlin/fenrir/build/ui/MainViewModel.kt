@@ -12,6 +12,9 @@ import fenrir.build.FenrirApplication
 import fenrir.build.blocker.FocusGuardManager
 import fenrir.build.data.firebase.FenrirRepository
 import fenrir.build.data.model.AccountabilityPair
+import fenrir.build.data.model.BreakLog
+import fenrir.build.data.model.DayMetaRecord
+import fenrir.build.data.model.DdayItem
 import fenrir.build.data.model.FullscreenTone
 import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitLog
@@ -25,6 +28,7 @@ import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.TimerState
@@ -32,6 +36,8 @@ import fenrir.build.data.model.UserProfile
 import fenrir.build.data.model.UserSettings
 import fenrir.build.data.model.calculateUserLevel
 import fenrir.build.data.prefs.LocalAppPrefs
+import fenrir.build.service.AmbientSoundPlayer
+import fenrir.build.service.AmbientSoundPreset
 import fenrir.build.service.StudyingForegroundService
 import fenrir.build.widget.WidgetUpdater
 import kotlinx.coroutines.Job
@@ -48,7 +54,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -190,6 +201,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _initialTabResolved = MutableStateFlow<TopTab?>(null)
     val initialTabResolved: StateFlow<TopTab?> = _initialTabResolved.asStateFlow()
 
+    private val ambientPlayer = AmbientSoundPlayer()
+    private val _ambientPreset = MutableStateFlow(AmbientSoundPreset.OFF)
+    val ambientPreset: StateFlow<AmbientSoundPreset> = _ambientPreset.asStateFlow()
+
+    private val _ambientVolume = MutableStateFlow(0.35f)
+    val ambientVolume: StateFlow<Float> = _ambientVolume.asStateFlow()
+
+    private val _wakeNudgeCooldowns = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val wakeNudgeCooldowns: StateFlow<Map<String, Long>> = _wakeNudgeCooldowns.asStateFlow()
+
     private var lastSyncedUid: String? = null
     private var periodicStatsCache = FenrirRepository.PeriodicStats()
     private var isStoppingTimer = false
@@ -215,6 +236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 user.uid,
                                 _selectedSubjectId.value,
                                 userProfile.value?.settings?.studyTargetHours ?: 2.0,
+                                userProfile.value?.dayMeta ?: emptyMap(),
                             )
                         }.getOrDefault(FenrirRepository.PeriodicStats())
                         runCatching {
@@ -362,20 +384,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             stopAndSaveTimer("completed")
                         }
                         if (mode == "pomodoro") {
-                            val rem = max(0.0, ts.initialDuration - totalElapsed).toInt()
-                            if (rem <= 0 && !isStoppingTimer) {
+                            val rawRem = max(0.0, ts.initialDuration - totalElapsed)
+                            if (rawRem <= 0.0 && !isStoppingTimer) {
                                 stopAndSaveTimer("completed")
                             }
-                            rem
+                            if (rawRem <= 0.0) 0 else ceil(rawRem).toInt()
                         } else {
-                            totalElapsed.toInt()
+                            floor(totalElapsed).toInt().coerceAtLeast(0)
                         }
                     }
                     "paused" -> {
                         if (mode == "pomodoro") {
-                            max(0.0, ts.initialDuration - ts.accumulatedTime).toInt()
+                            val rem = max(0.0, ts.initialDuration - ts.accumulatedTime)
+                            if (rem <= 0.0) 0 else ceil(rem).toInt()
                         } else {
-                            ts.accumulatedTime.toInt()
+                            floor(ts.accumulatedTime).toInt().coerceAtLeast(0)
                         }
                     }
                     else -> {
@@ -394,13 +417,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val totalDur = (if (sf.mode == "work") sf.workDuration else sf.breakDuration) * 60
                     when (sf.status) {
                         "paused" -> {
-                            _sharedFocusSeconds.value = max(0.0, totalDur - sf.pausedElapsed).toInt()
+                            val rem = max(0.0, totalDur - sf.pausedElapsed)
+                            _sharedFocusSeconds.value = if (rem <= 0.0) 0 else ceil(rem).toInt()
                         }
                         "running" -> {
                             val startMs = runCatching { Instant.parse(sf.startedAt).toEpochMilli() }.getOrDefault(0L)
                             val sinceStart = if (startMs > 0L) max(0.0, (nowMs - startMs) / 1000.0) else 0.0
                             val rem = max(0.0, totalDur - (sf.pausedElapsed + sinceStart))
-                            _sharedFocusSeconds.value = rem.toInt()
+                            _sharedFocusSeconds.value = if (rem <= 0.0) 0 else ceil(rem).toInt()
                             if (rem <= 0.0 && authUser.value?.uid == room.ownerId) {
                                 val nextMode = if (sf.mode == "work") "break" else "work"
                                 val nextCycle = if (sf.mode == "work") sf.cycleCount + 1 else sf.cycleCount
@@ -411,27 +435,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                delay(1000L)
+                delay(200L)
             }
         }
 
         // Event-driven room peer presence sync (instant on state changes + 25s heartbeat)
         viewModelScope.launch {
+            var lastPresenceSig = ""
             combine(authUser, activeRoom, timerState, userProfile, subjects) { u, room, ts, prof, subs ->
                 Tuple5(u, room, ts, prof, subs)
             }.collect { (u, room, ts, prof, subs) ->
                 if (u != null && room != null) {
-                    runCatching {
-                        repo.syncRoomPresence(
-                            roomId = room.id,
-                            uid = u.uid,
-                            timerState = ts,
-                            subjects = subs,
-                            userProfile = prof,
-                            selectedSubjectId = ts?.subjectId?.takeIf { it.isNotBlank() } ?: _selectedSubjectId.value,
-                            mode = ts?.mode ?: _selectedMode.value,
-                        )
+                    val subId = ts?.subjectId?.takeIf { it.isNotBlank() } ?: _selectedSubjectId.value
+                    val mode = ts?.mode ?: _selectedMode.value
+                    val dday = StudyTimeEngine.pickMainDday(prof?.ddays ?: emptyList(), prof?.mainDdayId)
+                    val todayKey = LocalDate.now().toString()
+                    val isOff = prof?.dayMeta?.get(todayKey)?.isDayOff == true
+                    val sig = "${room.id}|${ts?.status}|$mode|$subId|${ts?.startedAtMillis}|${ts?.clientStartedAtMs}|${ts?.accumulatedTime}|${prof?.todaySeconds}|${prof?.todaySessions}|${dday?.id}|$isOff|${subs.size}"
+                    if (sig != lastPresenceSig) {
+                        lastPresenceSig = sig
+                        runCatching {
+                            repo.syncRoomPresence(
+                                roomId = room.id,
+                                uid = u.uid,
+                                timerState = ts,
+                                subjects = subs,
+                                userProfile = prof,
+                                selectedSubjectId = subId,
+                                mode = mode,
+                            )
+                        }
                     }
+                } else {
+                    lastPresenceSig = ""
                 }
             }
         }
@@ -791,9 +827,252 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 repo.updateStudyTarget(uid, hours)
-                periodicStatsCache = repo.computeAndSyncPeriodicStats(uid, _selectedSubjectId.value, hours)
+                periodicStatsCache = repo.computeAndSyncPeriodicStats(
+                    uid,
+                    _selectedSubjectId.value,
+                    hours,
+                    userProfile.value?.dayMeta ?: emptyMap(),
+                )
             }.onSuccess { _statusBanner.value = "Daily study goal updated to ${hours}h" }
         }
+    }
+
+    // ---- Ambient Audio, YPT Extras & Wake Nudge ----
+
+    fun selectAmbientPreset(preset: AmbientSoundPreset) {
+        _ambientPreset.value = preset
+        ambientPlayer.play(preset, _ambientVolume.value)
+    }
+
+    fun setAmbientVolume(volume: Float) {
+        val clamped = volume.coerceIn(0.05f, 1.0f)
+        _ambientVolume.value = clamped
+        ambientPlayer.setVolume(clamped)
+    }
+
+    fun addDday(title: String, targetDate: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        if (title.isBlank() || targetDate.isBlank()) return
+        val item = DdayItem(
+            id = "dday_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            title = title.trim(),
+            targetDate = targetDate.trim(),
+        )
+        val next = prof.ddays + item
+        val nextMain = prof.mainDdayId ?: item.id
+        viewModelScope.launch {
+            runCatching { repo.updateDdays(uid, next, nextMain) }
+                .onSuccess { _statusBanner.value = "D-Day saved: ${item.title}" }
+        }
+    }
+
+    fun pinMainDday(ddayId: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateDdays(uid, prof.ddays, ddayId) }
+        }
+    }
+
+    fun deleteDday(ddayId: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val next = prof.ddays.filterNot { it.id == ddayId }
+        val nextMain = if (prof.mainDdayId == ddayId) next.firstOrNull()?.id else prof.mainDdayId
+        viewModelScope.launch {
+            runCatching { repo.updateDdays(uid, next, nextMain) }
+        }
+    }
+
+    fun addStudyTodo(subjectId: String, text: String, dateKey: String, estMinutes: Int? = null) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        if (text.isBlank()) return
+        val item = StudyTodo(
+            id = "todo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            subjectId = subjectId.ifBlank { "general" },
+            text = text.trim(),
+            dateKey = dateKey,
+            completed = false,
+            estimatedMinutes = estMinutes?.takeIf { it > 0 },
+            createdAt = Instant.now().toString(),
+        )
+        viewModelScope.launch {
+            runCatching { repo.updateStudyTodos(uid, prof.studyTodos + item) }
+        }
+    }
+
+    fun toggleStudyTodo(todoId: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val next = prof.studyTodos.map { t ->
+            if (t.id == todoId) {
+                val nowDone = !t.completed
+                t.copy(completed = nowDone, completedAt = if (nowDone) Instant.now().toString() else null)
+            } else t
+        }
+        viewModelScope.launch {
+            runCatching { repo.updateStudyTodos(uid, next) }
+        }
+    }
+
+    fun deleteStudyTodo(todoId: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateStudyTodos(uid, prof.studyTodos.filterNot { it.id == todoId }) }
+        }
+    }
+
+    fun moveUnfinishedTodosToTomorrow(fromDateKey: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val fromDate = runCatching { LocalDate.parse(fromDateKey) }.getOrNull() ?: return
+        val tomorrowKey = fromDate.plusDays(1).toString()
+        var moved = 0
+        val next = prof.studyTodos.map { t ->
+            if (t.dateKey == fromDateKey && !t.completed) {
+                moved++
+                t.copy(dateKey = tomorrowKey)
+            } else t
+        }
+        if (moved == 0) {
+            _statusBanner.value = "All tasks completed or nothing to carry over."
+            return
+        }
+        viewModelScope.launch {
+            runCatching { repo.updateStudyTodos(uid, next) }
+                .onSuccess { _statusBanner.value = "Moved $moved task${if (moved == 1) "" else "s"} to tomorrow" }
+        }
+    }
+
+    fun toggleDayOff(dateKey: String, isDayOff: Boolean, reason: String = "") {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val prev = prof.dayMeta[dateKey] ?: DayMetaRecord()
+        val updated = prof.dayMeta.toMutableMap().apply {
+            this[dateKey] = prev.copy(isDayOff = isDayOff, dayOffReason = if (isDayOff) reason.trim() else "")
+        }
+        viewModelScope.launch {
+            runCatching {
+                repo.updateDayMeta(uid, updated)
+                periodicStatsCache = repo.computeAndSyncPeriodicStats(
+                    uid,
+                    _selectedSubjectId.value,
+                    prof.settings.studyTargetHours,
+                    updated,
+                )
+            }.onSuccess {
+                _statusBanner.value = if (isDayOff) "Marked $dateKey as Day Off" else "Removed Day Off for $dateKey"
+            }
+        }
+    }
+
+    fun saveClosingDiary(dateKey: String, rating: Int, comment: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val prev = prof.dayMeta[dateKey] ?: DayMetaRecord()
+        val updated = prof.dayMeta.toMutableMap().apply {
+            this[dateKey] = prev.copy(closingRating = rating.coerceIn(1, 5), closingComment = comment.trim())
+        }
+        viewModelScope.launch {
+            runCatching { repo.updateDayMeta(uid, updated) }
+                .onSuccess { _statusBanner.value = "Saved daily reflection for $dateKey" }
+        }
+    }
+
+    fun addBreakLog(dateKey: String, startHhMm: String, endHhMm: String, tag: String) {
+        val uid = authUser.value?.uid ?: return
+        val prof = userProfile.value ?: return
+        val date = runCatching { LocalDate.parse(dateKey) }.getOrNull() ?: return
+        val sTime = runCatching { LocalTime.parse(startHhMm.padStart(5, '0')) }.getOrNull() ?: return
+        val eTime = runCatching { LocalTime.parse(endHhMm.padStart(5, '0')) }.getOrNull() ?: return
+        val zone = ZoneId.systemDefault()
+        val sInst = LocalDateTime.of(date, sTime).atZone(zone).toInstant()
+        val eInst = LocalDateTime.of(date, eTime).atZone(zone).toInstant()
+        val diffSec = ((eInst.toEpochMilli() - sInst.toEpochMilli()) / 1000L).toInt()
+        if (diffSec < 60 || diffSec > 3 * 3600) {
+            _statusBanner.value = "Break log must be between 1 minute and 3 hours."
+            return
+        }
+        val entry = BreakLog(
+            id = "brk_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            dateKey = dateKey,
+            startTime = sInst.toString(),
+            endTime = eInst.toString(),
+            durationSeconds = diffSec,
+            tag = tag.ifBlank { "Rest" },
+        )
+        val prev = prof.dayMeta[dateKey] ?: DayMetaRecord()
+        val updated = prof.dayMeta.toMutableMap().apply {
+            this[dateKey] = prev.copy(breaks = prev.breaks + entry)
+        }
+        viewModelScope.launch {
+            runCatching { repo.updateDayMeta(uid, updated) }
+                .onSuccess { _statusBanner.value = "Logged ${diffSec / 60}m ${entry.tag} break" }
+        }
+    }
+
+    fun addManualStudySession(subjectId: String, dateKey: String, startHhMm: String, endHhMm: String) {
+        val uid = authUser.value?.uid ?: return
+        viewModelScope.launch {
+            runCatching {
+                val ok = repo.addManualStudySession(uid, subjectId, dateKey, startHhMm, endHhMm)
+                if (!ok) {
+                    _statusBanner.value = "Enter a valid start and end time on the same day (1m–9h)."
+                } else {
+                    periodicStatsCache = repo.computeAndSyncPeriodicStats(
+                        uid,
+                        _selectedSubjectId.value,
+                        userProfile.value?.settings?.studyTargetHours ?: 2.0,
+                        userProfile.value?.dayMeta ?: emptyMap(),
+                    )
+                    _statusBanner.value = "Manual study block added to $dateKey"
+                }
+            }.onFailure { _statusBanner.value = it.localizedMessage }
+        }
+    }
+
+    fun sendWakeNudge(target: RoomMember) {
+        val rid = activeRoom.value?.id ?: return
+        val u = authUser.value ?: return
+        val now = System.currentTimeMillis()
+        if ((_wakeNudgeCooldowns.value[target.userId] ?: 0L) > now) return
+        val nextUntil = now + 2 * 60 * 60 * 1000L
+        _wakeNudgeCooldowns.value = _wakeNudgeCooldowns.value + (target.userId to nextUntil)
+        val name = target.displayName.ifBlank { "study partner" }
+        viewModelScope.launch {
+            runCatching {
+                repo.sendChatMessage(rid, u, "Wake-up nudge for @$name — jump back into focus!")
+            }.onSuccess {
+                _statusBanner.value = "Sent wake-up nudge to $name"
+            }
+        }
+    }
+
+    fun shareYptStudyReportCsv(activity: Activity) {
+        val list = sessions.value
+        if (list.isEmpty()) {
+            _statusBanner.value = "No sessions recorded yet to export."
+            return
+        }
+        val csv = StudyTimeEngine.buildStudyReportCsv(
+            sessions = list,
+            subjects = subjects.value,
+            dayMeta = userProfile.value?.dayMeta ?: emptyMap(),
+        )
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "FenrirStudy Study Report CSV")
+            putExtra(Intent.EXTRA_TEXT, csv)
+        }
+        ContextCompat.startActivity(activity, Intent.createChooser(share, "Export Study Report CSV"), null)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        ambientPlayer.dispose()
     }
 
     // ---- Rooms ----

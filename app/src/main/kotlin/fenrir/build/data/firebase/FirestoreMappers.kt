@@ -3,6 +3,9 @@ package fenrir.build.data.firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import fenrir.build.data.model.AccountabilityPair
+import fenrir.build.data.model.BreakLog
+import fenrir.build.data.model.DayMetaRecord
+import fenrir.build.data.model.DdayItem
 import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitLog
 import fenrir.build.data.model.ReplyQuote
@@ -16,6 +19,7 @@ import fenrir.build.data.model.SharedFocus
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.SubjectBreakdownItem
 import fenrir.build.data.model.TimerState
@@ -58,6 +62,54 @@ internal fun DocumentSnapshot.toUserProfile(): UserProfile? {
     if (!exists()) return null
     val settingsMap = get("settings") as? Map<String, Any?> ?: emptyMap()
     val breakdownRaw = get("todaySubjectBreakdown") as? Map<String, Any?> ?: emptyMap()
+    val ddaysRaw = get("ddays") as? List<*> ?: emptyList<Any>()
+    val ddays = ddaysRaw.mapNotNull { entry ->
+        val map = entry as? Map<String, Any?> ?: return@mapNotNull null
+        DdayItem(
+            id = map["id"] as? String ?: "",
+            title = map["title"] as? String ?: "",
+            targetDate = map["targetDate"] as? String ?: "",
+        )
+    }.filter { it.id.isNotBlank() && it.targetDate.isNotBlank() }
+
+    val todosRaw = get("studyTodos") as? List<*> ?: emptyList<Any>()
+    val studyTodos = todosRaw.mapNotNull { entry ->
+        val map = entry as? Map<String, Any?> ?: return@mapNotNull null
+        StudyTodo(
+            id = map["id"] as? String ?: "",
+            subjectId = map["subjectId"] as? String ?: "",
+            text = map["text"] as? String ?: "",
+            dateKey = map["dateKey"] as? String ?: "",
+            completed = map["completed"] as? Boolean ?: false,
+            estimatedMinutes = (map["estimatedMinutes"] as? Number)?.toInt(),
+            createdAt = map["createdAt"].asIsoString(),
+            completedAt = map["completedAt"] as? String,
+        )
+    }.filter { it.id.isNotBlank() }
+
+    val dayMetaRaw = get("dayMeta") as? Map<String, Any?> ?: emptyMap()
+    val dayMeta = dayMetaRaw.mapNotNull { (dk, rawVal) ->
+        val map = rawVal as? Map<String, Any?> ?: return@mapNotNull null
+        val breaksList = (map["breaks"] as? List<*> ?: emptyList<Any>()).mapNotNull { bEntry ->
+            val bMap = bEntry as? Map<String, Any?> ?: return@mapNotNull null
+            BreakLog(
+                id = bMap["id"] as? String ?: "",
+                dateKey = bMap["dateKey"] as? String ?: dk,
+                startTime = bMap["startTime"].asIsoString(),
+                endTime = bMap["endTime"].asIsoString(),
+                durationSeconds = bMap["durationSeconds"].asInt(0),
+                tag = bMap["tag"] as? String ?: "Rest",
+            )
+        }
+        dk to DayMetaRecord(
+            isDayOff = map["isDayOff"] as? Boolean ?: false,
+            dayOffReason = map["dayOffReason"] as? String ?: "",
+            closingRating = map["closingRating"].asInt(0),
+            closingComment = map["closingComment"] as? String ?: "",
+            breaks = breaksList,
+        )
+    }.toMap()
+
     return UserProfile(
         uid = getString("uid") ?: id,
         displayName = getString("displayName") ?: "",
@@ -78,6 +130,10 @@ internal fun DocumentSnapshot.toUserProfile(): UserProfile? {
         todayStatsDate = getString("todayStatsDate") ?: "",
         weeklyStatsKey = getString("weeklyStatsKey") ?: "",
         monthlyStatsKey = getString("monthlyStatsKey") ?: "",
+        ddays = ddays,
+        mainDdayId = getString("mainDdayId"),
+        studyTodos = studyTodos,
+        dayMeta = dayMeta,
         settings = UserSettings(
             pomodoroDuration = settingsMap["pomodoroDuration"].asInt(25),
             shortBreakDuration = settingsMap["shortBreakDuration"].asInt(5),
@@ -152,6 +208,7 @@ internal fun DocumentSnapshot.toStudySession(): StudySession? {
         focusScore = get("focusScore").asInt(100),
         segments = get("segments").asSegmentList(),
         clientSessionId = getString("clientSessionId"),
+        source = getString("source") ?: "timer",
     )
 }
 
@@ -285,6 +342,9 @@ internal fun DocumentSnapshot.toRoomMember(): RoomMember? {
         todayStatsDate = getString("todayStatsDate") ?: "",
         weeklyStatsKey = getString("weeklyStatsKey") ?: "",
         monthlyStatsKey = getString("monthlyStatsKey") ?: "",
+        isDayOffToday = getBoolean("isDayOffToday") ?: false,
+        mainDdayTitle = getString("mainDdayTitle"),
+        mainDdayDate = getString("mainDdayDate"),
     )
 }
 

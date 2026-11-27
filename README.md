@@ -5,11 +5,14 @@
     <strong>Calm, editorial focus rooms, shared study timers, habit routines & Focus Guard synced live with FenrirStudy Web.</strong>
   </p>
   <p>
-    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.2.0.apk">
-      <img src="https://img.shields.io/badge/Download_APK-v1.2.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.3.0.apk">
+      <img src="https://img.shields.io/badge/Download_APK-v1.3.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
     </a>
     <a href="https://github.com/ankitxrishav/FenrirStudy">
-      <img src="https://img.shields.io/badge/Web_Companion-FenrirStudy-24201B?style=for-the-badge&logo=nextdotjs&logoColor=FFF9EF" alt="Web Companion" />
+      <img src="https://img.shields.io/badge/Web_Repo-FenrirStudy-24201B?style=for-the-badge&logo=github&logoColor=FFF9EF" alt="Web Repository" />
+    </a>
+    <a href="https://fenrirstudy.vercel.app/">
+      <img src="https://img.shields.io/badge/Live_Web-App-24201B?style=for-the-badge&logo=nextdotjs&logoColor=FFF9EF" alt="Live Web App" />
     </a>
     <img src="https://img.shields.io/badge/Min_SDK-Android_8.0_(API_26)-56745D?style=for-the-badge" alt="Min SDK 26" />
     <img src="https://img.shields.io/badge/License-MIT-F1EE91?style=for-the-badge" alt="MIT License" />
@@ -76,9 +79,12 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
 
 ## Download & Sync With Web
 
-1. Grab the latest signed release binary from [**GitHub Releases (`FenrirStudy-v1.2.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.2.0.apk) (or via the **Android APK** button in FenrirStudy Web).
+1. Download the signed release APK from [**GitHub Releases (`FenrirStudy-v1.3.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.3.0.apk) or via [**fenrirstudy.vercel.app/download**](https://fenrirstudy.vercel.app/download).
 2. Install on any device running **Android 8.0+ (API 26+)**.
-3. Sign in with the same account used on **FenrirStudy Web** to sync your rooms, sessions, subjects, settings, and routines automatically.
+3. **Google Play Protect note**: On first sideload outside Google Play, Android shows *"App scan recommended — Play Protect hasn't seen this app before"*. Tap **Scan app** (recommended so Google verifies and remembers our signed APK) or **Install without scanning**.
+4. Verify APK integrity (`SHA-256`):
+   `5d30d8983e751ebd81615755232491fe3bd7d2a189af26a0e22fab06ba6798a4`
+5. Sign in with the same account used on [**FenrirStudy Web**](https://fenrirstudy.vercel.app/) ([**GitHub Repo**](https://github.com/ankitxrishav/FenrirStudy)) to sync your rooms, sessions, subjects, D-Days, to-dos, settings, and routines in real time.
 
 ---
 
@@ -107,11 +113,17 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
 
 ---
 
+## v1.3.0 Release
+
+- **3D Split-Flap Flip Clock & Timer Styles**: Mechanical 3D flip animation across Dashboard, Room, and Fullscreen timers with `200ms` aligned polling and instant style sync with Web.
+- **Deep Analytics Dashboard**: Clear Overview cards plus Deep Analytics tabs covering Weekly Radar, Period Breakdown, Daily Timeline (0–24h), Subject To-Dos, D-Day Countdowns, and Manual Session & Break Logs.
+- **Smooth Live Room Sync & Ambience**: Filtered local timestamp bounces, synchronized peer ticking, Ambient Sound mixer, and Wake Nudges (`versionCode 4` / `1.3.0`).
+
 ## v1.2.0 Upgrades
 
 - **Cross-Midnight Engine (`StudyTimeEngine.kt`)**: Splits completed and live study intervals at local calendar midnight (`00:00:00`) and 24-hour boundaries to guarantee 1:1 daily, weekly, monthly, and hourly parity with FenrirStudy Web.
 - **Event-Driven Live Room Sync**: Streams `studying`, `paused`, and `stopped` transitions immediately with a 25s heartbeat across all joined rooms, plus live 1-second peer timer ticking and date-stamped peer caches.
-- **YPT-Style Analytics & Calendar**: Interactive monthly study calendar with tap-a-day session slices, Today vs. Yesterday comparison deltas, 24h Hourly Rhythm, Personal Bests, and transactional deduplicated session writes (`versionCode 3` / `1.2.0`).
+- **Calendar Analytics & Hourly Rhythm**: Interactive monthly study calendar with tap-a-day session slices, Today vs. Yesterday comparison deltas, 24h Hourly Rhythm, Personal Bests, and transactional deduplicated session writes (`versionCode 3` / `1.2.0`).
 
 ---
 

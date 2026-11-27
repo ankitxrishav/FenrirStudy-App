@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -95,6 +96,8 @@ import fenrir.build.ui.theme.parseHexColor
 import fenrir.build.ui.timer.TimerPresentation
 import kotlinx.coroutines.delay
 import java.time.Instant
+import kotlin.math.ceil
+import kotlin.math.floor
 
 private fun shareRoomInvite(context: Context, room: StudyRoom) {
     val invite = buildString {
@@ -167,6 +170,8 @@ fun RoomWorkspaceScreen(
     onPairUp: (String) -> Unit,
     onUnpair: (String) -> Unit,
     onToggleSessionReaction: (String, String, String?) -> Unit,
+    nudgeCooldowns: Map<String, Long> = emptyMap(),
+    onWakeNudge: (RoomMember) -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val context = LocalContext.current
@@ -426,6 +431,8 @@ fun RoomWorkspaceScreen(
                 onSendChat = onSendChat,
                 onToggleMsgReaction = onToggleMsgReaction,
                 onSelectPeer = { selectedPeer = it },
+                nudgeCooldowns = nudgeCooldowns,
+                onWakeNudge = onWakeNudge,
             )
             1 -> RoomGoalsAndChallengesTab(
                 currentUid = currentUid,
@@ -664,6 +671,8 @@ private fun RoomFocusOverviewTab(
     onSendChat: (String, ReplyQuote?) -> Unit,
     onToggleMsgReaction: (RoomMessage, String) -> Unit,
     onSelectPeer: (RoomMember) -> Unit,
+    nudgeCooldowns: Map<String, Long> = emptyMap(),
+    onWakeNudge: (RoomMember) -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val sf = activeRoom.sharedFocus
@@ -814,12 +823,19 @@ private fun RoomFocusOverviewTab(
         LaunchedEffect(hasRunningPeer) {
             peerTickMs = System.currentTimeMillis()
             while (hasRunningPeer) {
-                delay(1000L)
+                delay(250L)
                 peerTickMs = System.currentTimeMillis()
             }
         }
         members.forEach { member ->
-            MemberLiveRowCard(member = member, nowMs = peerTickMs, onClick = { onSelectPeer(member) })
+            MemberLiveRowCard(
+                member = member,
+                nowMs = peerTickMs,
+                isCurrentUser = member.userId == currentUid,
+                nudgeCooldownUntil = nudgeCooldowns[member.userId] ?: 0L,
+                onWakeNudge = { onWakeNudge(member) },
+                onClick = { onSelectPeer(member) },
+            )
         }
 
         RoomChatTab(
@@ -943,10 +959,14 @@ private fun RoomFocusOverviewTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MemberLiveRowCard(
     member: RoomMember,
     nowMs: Long,
+    isCurrentUser: Boolean,
+    nudgeCooldownUntil: Long,
+    onWakeNudge: () -> Unit,
     onClick: () -> Unit,
 ) {
     val palette = FenrirTheme.palette
@@ -967,9 +987,15 @@ private fun MemberLiveRowCard(
         member.accumulatedTime
     }
     val liveSec = if (member.timerMode == "pomodoro" && member.initialDuration > 0) {
-        (member.initialDuration - elapsed).toInt().coerceAtLeast(0)
+        val rem = (member.initialDuration - elapsed).coerceAtLeast(0.0)
+        if (rem <= 0.0) 0 else ceil(rem).toInt()
     } else {
-        elapsed.toInt().coerceAtLeast(0)
+        floor(elapsed).toInt().coerceAtLeast(0)
+    }
+    val isDeepFocus = running && elapsed >= 2400.0
+    val nudgeLocked = nudgeCooldownUntil > nowMs
+    val ddayBadge = member.mainDdayDate?.takeIf { it.isNotBlank() && !member.mainDdayTitle.isNullOrBlank() }?.let {
+        "${StudyTimeEngine.formatDdayBadge(it).second} · ${member.mainDdayTitle}"
     }
 
     EditorialCard(
@@ -977,60 +1003,97 @@ private fun MemberLiveRowCard(
         containerColor = if (running) palette.surface else palette.surfaceSoft,
         contentPadding = PaddingValues(14.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = when (effStatus) {
-                    "studying" -> palette.accent
-                    "break" -> palette.highlight
-                    else -> palette.surfaceMuted
-                },
-                border = BorderStroke(1.dp, palette.line),
-                modifier = Modifier.size(40.dp),
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = member.displayName.take(2).uppercase().ifBlank { "?" },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.ink,
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = member.displayName.ifBlank { "Member" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = when (effStatus) {
-                        "studying" -> "${member.subjectName ?: "Studying"} · Live · Today ${formatDurationShort(todaySec)}"
-                        "break" -> "${member.subjectName ?: "Paused"} · Paused · Today ${formatDurationShort(todaySec)}"
-                        "offline" -> "Offline · Today ${formatDurationShort(todaySec)}"
-                        else -> "Idle · Today ${formatDurationShort(todaySec)}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.inkMuted,
-                )
-            }
-            if (running || paused) {
                 Surface(
                     shape = CircleShape,
-                    color = if (running) palette.highlight else palette.surfaceMuted,
+                    color = when (effStatus) {
+                        "studying" -> palette.accent
+                        "break" -> palette.highlight
+                        else -> palette.surfaceMuted
+                    },
                     border = BorderStroke(1.dp, palette.line),
+                    modifier = Modifier.size(40.dp),
                 ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = member.displayName.take(2).uppercase().ifBlank { "?" },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.ink,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = formatClockHms(liveSec),
-                        style = TabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        text = member.displayName.ifBlank { "Member" },
+                        style = MaterialTheme.typography.titleMedium,
                         color = palette.ink,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = when (effStatus) {
+                            "studying" -> "${member.subjectName ?: "Studying"} · Live · Today ${formatDurationShort(todaySec)}"
+                            "break" -> "${member.subjectName ?: "Paused"} · Paused · Today ${formatDurationShort(todaySec)}"
+                            "offline" -> "Offline · Today ${formatDurationShort(todaySec)}"
+                            else -> "Idle · Today ${formatDurationShort(todaySec)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                    )
+                }
+                if (running || paused) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (running) palette.highlight else palette.surfaceMuted,
+                        border = BorderStroke(1.dp, palette.line),
+                    ) {
+                        Text(
+                            text = formatClockHms(liveSec),
+                            style = TabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = palette.ink,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                } else if (!isCurrentUser) {
+                    Surface(
+                        onClick = { if (!nudgeLocked) onWakeNudge() },
+                        shape = CircleShape,
+                        color = if (nudgeLocked) palette.surfaceMuted else palette.surface,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = if (nudgeLocked) 0.25f else 0.7f)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Outlined.NotificationsActive, null, tint = if (nudgeLocked) palette.inkMuted else palette.accent, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = if (nudgeLocked) "Nudged" else "Nudge",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (nudgeLocked) palette.inkMuted else palette.ink,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isDeepFocus || member.isDayOffToday || ddayBadge != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isDeepFocus) {
+                        EditorialPill(text = "Deep ${(elapsed / 60).toInt()}m+", containerColor = palette.accentSoft)
+                    }
+                    if (member.isDayOffToday) {
+                        EditorialPill(text = "Day Off", containerColor = palette.surfaceMuted)
+                    }
+                    if (ddayBadge != null) {
+                        EditorialPill(text = ddayBadge, containerColor = palette.highlight)
+                    }
                 }
             }
         }

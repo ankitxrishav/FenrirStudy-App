@@ -29,14 +29,14 @@ android {
   namespace = "fenrir.build"
   compileSdk = 36
 
-  defaultConfig {
-    applicationId = "fenrir.build"
-    minSdk = 26
-    targetSdk = 35
-    versionCode = 3
-    versionName = "1.2.0"
-    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-  }
+    defaultConfig {
+        applicationId = "fenrir.build"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 4
+        versionName = "1.3.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 
   signingConfigs {
     if (hasCustomSigning) {

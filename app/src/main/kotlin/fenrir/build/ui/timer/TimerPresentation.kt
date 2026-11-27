@@ -1,5 +1,7 @@
 package fenrir.build.ui.timer
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,17 +17,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -294,6 +305,22 @@ private fun ColonText(isFullscreen: Boolean, color: Color) {
     )
 }
 
+private val TopHalfShape = GenericShape { sz, _ ->
+    moveTo(0f, 0f)
+    lineTo(sz.width, 0f)
+    lineTo(sz.width, sz.height / 2f)
+    lineTo(0f, sz.height / 2f)
+    close()
+}
+
+private val BottomHalfShape = GenericShape { sz, _ ->
+    moveTo(0f, sz.height / 2f)
+    lineTo(sz.width, sz.height / 2f)
+    lineTo(sz.width, sz.height)
+    lineTo(0f, sz.height)
+    close()
+}
+
 @Composable
 private fun FlipTile(
     value: String,
@@ -327,28 +354,104 @@ private fun FlipTile(
         else -> 48.sp
     }
 
+    var prevVal by remember { mutableStateOf(value) }
+    var currVal by remember { mutableStateOf(value) }
+    val anim = remember { Animatable(1f) }
+    val density = LocalDensity.current.density
+
+    LaunchedEffect(value) {
+        if (value != currVal) {
+            prevVal = currVal
+            currVal = value
+            anim.snapTo(0f)
+            anim.animateTo(1f, tween(durationMillis = 300))
+        }
+    }
+
+    val p = anim.value
+    val shape = RoundedCornerShape(if (isFullscreen) 18.dp else 14.dp)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(if (isFullscreen) 18.dp else 14.dp),
+            shape = shape,
             color = cardBg,
             border = BorderStroke(1.dp, cardBorder),
             modifier = Modifier.size(width = w, height = h),
         ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().clip(TopHalfShape).background(cardBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = currVal,
+                        style = TabularMonoStyle.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
+                        color = textColor,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier.fillMaxSize().clip(BottomHalfShape).background(cardBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (p < 0.5f) prevVal else currVal,
+                        style = TabularMonoStyle.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
+                        color = textColor,
+                    )
+                }
+
+                if (p < 0.5f) {
+                    val deg = -(p / 0.5f) * 90f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                rotationX = deg
+                                cameraDistance = 14f * density
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            }
+                            .clip(TopHalfShape)
+                            .background(cardBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = prevVal,
+                            style = TabularMonoStyle.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
+                            color = textColor,
+                        )
+                    }
+                } else if (p < 1f) {
+                    val deg = ((1f - p) / 0.5f) * 90f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                rotationX = deg
+                                cameraDistance = 14f * density
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            }
+                            .clip(BottomHalfShape)
+                            .background(cardBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = currVal,
+                            style = TabularMonoStyle.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
+                            color = textColor,
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(h / 2)
                         .align(Alignment.TopCenter)
                         .background(Color.Black.copy(alpha = 0.03f))
-                )
-                Text(
-                    text = value,
-                    style = TabularMonoStyle.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
-                    color = textColor,
                 )
                 Box(
                     modifier = Modifier

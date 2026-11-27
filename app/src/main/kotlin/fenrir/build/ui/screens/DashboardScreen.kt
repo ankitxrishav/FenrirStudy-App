@@ -85,14 +85,26 @@ fun DashboardScreen(
     onOpenTimer: () -> Unit,
     onOpenSubjects: () -> Unit,
     onOpenHistory: () -> Unit,
+    onExportCsvReport: () -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     var tabIdx by remember { mutableIntStateOf(0) }
 
     val firstName = userProfile?.displayName?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
     val targetHours = userProfile?.settings?.studyTargetHours ?: 2.0
-    val overviewStats = remember(sessions, subjects, targetHours) {
-        StudyTimeEngine.computeStudyStatistics(sessions, subjects, targetHours)
+    val dayMeta = userProfile?.dayMeta ?: emptyMap()
+    val todos = userProfile?.studyTodos ?: emptyList()
+    val overviewStats = remember(sessions, subjects, targetHours, dayMeta, todos) {
+        StudyTimeEngine.computeStudyStatistics(
+            sessions = sessions,
+            subjects = subjects,
+            dailyTargetHours = targetHours,
+            dayMeta = dayMeta,
+            todos = todos,
+        )
+    }
+    val mainDday = remember(userProfile?.ddays, userProfile?.mainDdayId) {
+        StudyTimeEngine.pickMainDday(userProfile?.ddays ?: emptyList(), userProfile?.mainDdayId)
     }
     val level = calculateUserLevel(overviewStats.timeAllTime, overviewStats.totalSessions)
     val streak = overviewStats.currentStreak
@@ -115,6 +127,10 @@ fun DashboardScreen(
                     MonoLabel(text = "Study Overview")
                     EditorialPill(text = "Level $level", containerColor = palette.highlight)
                     EditorialPill(text = "${streak}d streak")
+                    mainDday?.let { dday ->
+                        val badge = StudyTimeEngine.formatDdayBadge(dday.targetDate).second
+                        EditorialPill(text = "$badge · ${dday.title}", containerColor = palette.accentSoft)
+                    }
                 }
 
                 Text(
@@ -144,7 +160,7 @@ fun DashboardScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Overview", "Habits").forEachIndexed { idx, lbl ->
+            listOf("Overview", "Deep Dive", "Habits").forEachIndexed { idx, lbl ->
                 val active = tabIdx == idx
                 Surface(
                     onClick = { tabIdx = idx },
@@ -157,22 +173,26 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (active) palette.surface else palette.ink,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                     )
                 }
             }
         }
 
-        if (tabIdx == 0) {
-            OverviewStatsContent(
+        when (tabIdx) {
+            0 -> OverviewStatsContent(
                 stats = overviewStats,
                 sessions = sessions,
                 subjects = subjects,
                 onOpenSubjects = onOpenSubjects,
                 onOpenHistory = onOpenHistory,
             )
-        } else {
-            HabitAnalyticsContent(habits = habits, logs = habitLogs)
+            1 -> YptInsightsContent(
+                stats = overviewStats,
+                subjects = subjects,
+                onExportCsvReport = onExportCsvReport,
+            )
+            else -> HabitAnalyticsContent(habits = habits, logs = habitLogs)
         }
     }
 }
@@ -209,16 +229,28 @@ private fun OverviewStatsContent(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MiniMetric("This Week", formatDurationShort(stats.timeThisWeek), Modifier.weight(1f))
+                MiniMetric("This Month", formatDurationShort(stats.timeThisMonth), Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 MiniMetric("Daily Goal", "${stats.goalProgressPct.roundToInt()}%", Modifier.weight(1f))
                 MiniMetric("Best Streak", "${stats.bestStreak}d", Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                MiniMetric("7d Active Avg", formatDurationShort(stats.avgWeekDay), Modifier.weight(1f))
-                MiniMetric("30d Active Avg", formatDurationShort(stats.avgMonthDay), Modifier.weight(1f))
+                MiniMetric("Daily Avg", formatDurationShort(stats.avgExclDayOffSeconds), Modifier.weight(1f))
+                MiniMetric("Focus Quality", "${stats.focusEfficiencyPct}%", Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                MiniMetric("Longest Focus", formatDurationShort(stats.longestSession), Modifier.weight(1f))
+                MiniMetric("Longest Focus", formatDurationShort(stats.maxContinuousSeconds), Modifier.weight(1f))
                 MiniMetric("All-Time", formatDurationShort(stats.timeAllTime), Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MiniMetric(
+                    "Study Window",
+                    "${StudyTimeEngine.formatMinuteOfDay(stats.avgStartMinuteOfDay)}–${StudyTimeEngine.formatMinuteOfDay(stats.avgFinishMinuteOfDay)}",
+                    Modifier.weight(1f),
+                )
+                MiniMetric("Today Tasks", "${stats.todayTodoCompleted}/${stats.todayTodoTotal}", Modifier.weight(1f))
             }
         }
     }
@@ -333,8 +365,11 @@ private fun OverviewStatsContent(
 
     EditorialCard(containerColor = palette.surface) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("24-Hour Rhythm", style = MaterialTheme.typography.titleLarge, color = palette.ink)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("24-Hour Rhythm", style = MaterialTheme.typography.titleLarge, color = palette.ink)
+                    Text("Gold cap = >=50% habit band", style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                }
                 EditorialPill(text = "Peak ${"%02d:00".format(stats.peakHour)}", containerColor = palette.highlight)
             }
             val maxHour = max(1, stats.hourBuckets.max())
@@ -345,6 +380,7 @@ private fun OverviewStatsContent(
             ) {
                 stats.hourBuckets.forEachIndexed { hr, sec ->
                     val frac = if (sec > 0) (sec.toFloat() / maxHour.toFloat()).coerceIn(0.12f, 1f) else 0.06f
+                    val isHabit = hr < stats.habitHourBand.size && stats.habitHourBand[hr]
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -353,11 +389,16 @@ private fun OverviewStatsContent(
                             .background(
                                 when {
                                     sec > 0 && hr == stats.peakHour -> palette.accent
+                                    sec > 0 && isHabit -> palette.highlight
                                     sec > 0 -> palette.accentSoft
                                     else -> palette.surfaceMuted
                                 }
                             )
-                            .border(0.5.dp, palette.line.copy(alpha = 0.2f), RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .border(
+                                width = if (isHabit) 1.dp else 0.5.dp,
+                                color = if (isHabit) palette.line else palette.line.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp),
+                            )
                     )
                 }
             }

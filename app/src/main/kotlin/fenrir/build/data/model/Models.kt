@@ -75,6 +75,40 @@ data class StudySegment(
     val endTime: String = "",
 )
 
+data class DdayItem(
+    val id: String = "",
+    val title: String = "",
+    val targetDate: String = "",
+)
+
+data class StudyTodo(
+    val id: String = "",
+    val subjectId: String = "",
+    val text: String = "",
+    val dateKey: String = "",
+    val completed: Boolean = false,
+    val estimatedMinutes: Int? = null,
+    val createdAt: String = "",
+    val completedAt: String? = null,
+)
+
+data class BreakLog(
+    val id: String = "",
+    val dateKey: String = "",
+    val startTime: String = "",
+    val endTime: String = "",
+    val durationSeconds: Int = 0,
+    val tag: String = "Rest",
+)
+
+data class DayMetaRecord(
+    val isDayOff: Boolean = false,
+    val dayOffReason: String = "",
+    val closingRating: Int = 0,
+    val closingComment: String = "",
+    val breaks: List<BreakLog> = emptyList(),
+)
+
 data class UserProfile(
     val uid: String = "",
     val displayName: String = "",
@@ -95,6 +129,10 @@ data class UserProfile(
     val todayStatsDate: String = "",
     val weeklyStatsKey: String = "",
     val monthlyStatsKey: String = "",
+    val ddays: List<DdayItem> = emptyList(),
+    val mainDdayId: String? = null,
+    val studyTodos: List<StudyTodo> = emptyList(),
+    val dayMeta: Map<String, DayMetaRecord> = emptyMap(),
     val settings: UserSettings = UserSettings(),
 )
 
@@ -120,6 +158,7 @@ data class StudySession(
     val focusScore: Int = 100,
     val segments: List<StudySegment> = emptyList(),
     val clientSessionId: String? = null,
+    val source: String = "timer",
 )
 
 data class TimerState(
@@ -228,6 +267,9 @@ data class RoomMember(
     val todayStatsDate: String = "",
     val weeklyStatsKey: String = "",
     val monthlyStatsKey: String = "",
+    val isDayOffToday: Boolean = false,
+    val mainDdayTitle: String? = null,
+    val mainDdayDate: String? = null,
 )
 
 data class ReplyQuote(

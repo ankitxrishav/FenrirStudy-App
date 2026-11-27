@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,16 +34,22 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Coffee
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -76,6 +85,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import fenrir.build.blocker.FocusGuardManager
 import fenrir.build.blocker.InstalledAppInfo
+import fenrir.build.data.model.DayMetaRecord
+import fenrir.build.data.model.DdayItem
 import fenrir.build.data.model.StartPagePreference
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
@@ -628,13 +639,22 @@ fun GoalsScreen(
     userProfile: UserProfile?,
     sessions: List<StudySession> = emptyList(),
     onSaveDailyTarget: (Double) -> Unit,
+    onAddDday: (String, String) -> Unit = { _, _ -> },
+    onPinDday: (String) -> Unit = {},
+    onDeleteDday: (String) -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val savedTarget = (userProfile?.settings?.studyTargetHours ?: 2.0).coerceIn(1.0, 12.0)
     var sliderHours by remember(savedTarget) { mutableDoubleStateOf(savedTarget) }
+    var ddayDialogOpen by remember { mutableStateOf(false) }
 
-    val stats = remember(sessions, savedTarget) {
-        StudyTimeEngine.computeStudyStatistics(sessions, emptyList(), savedTarget)
+    val stats = remember(sessions, savedTarget, userProfile?.dayMeta) {
+        StudyTimeEngine.computeStudyStatistics(
+            sessions = sessions,
+            subjects = emptyList(),
+            dailyTargetHours = savedTarget,
+            dayMeta = userProfile?.dayMeta ?: emptyMap(),
+        )
     }
     val todaySec = if (sessions.isNotEmpty()) stats.timeToday else (userProfile?.todaySeconds ?: 0)
     val streakDays = if (sessions.isNotEmpty()) stats.currentStreak else (userProfile?.streak ?: 0)
@@ -642,6 +662,8 @@ fun GoalsScreen(
     val targetSec = (savedTarget * 3600.0).toInt().coerceAtLeast(1)
     val pct = (todaySec.toFloat() / targetSec.toFloat()).coerceIn(0f, 1f)
     val remaining = max(0, targetSec - todaySec)
+    val ddays = userProfile?.ddays ?: emptyList()
+    val mainDdayId = userProfile?.mainDdayId
 
     Column(
         modifier = Modifier
@@ -730,13 +752,120 @@ fun GoalsScreen(
                 Text("Save Daily Target", fontWeight = FontWeight.SemiBold)
             }
         }
+
+        EditorialCard(containerColor = palette.surface) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    MonoLabel(text = "Exam Countdowns")
+                    Text("Exam D-Days", style = MaterialTheme.typography.titleLarge, color = palette.ink)
+                }
+                EditorialOutlinedButton(
+                    onClick = { ddayDialogOpen = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                    Text(" Add D-Day", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            if (ddays.isEmpty()) {
+                Text(
+                    text = "Pin exam or milestone dates to show live countdown badges across Timer and Study Rooms.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkMuted,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ddays.forEach { dday ->
+                        val isPinned = mainDdayId == dday.id || (mainDdayId.isNullOrBlank() && ddays.firstOrNull()?.id == dday.id)
+                        val badge = StudyTimeEngine.formatDdayBadge(dday.targetDate).second
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isPinned) palette.highlight else palette.surfaceSoft,
+                            border = BorderStroke(1.dp, if (isPinned) palette.line else palette.lineSubtle),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                EditorialPill(text = badge, containerColor = palette.surface)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(dday.title, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
+                                    Text(dday.targetDate, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                                }
+                                Surface(
+                                    onClick = { onPinDday(dday.id) },
+                                    shape = CircleShape,
+                                    color = palette.surface,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.PushPin,
+                                        "Pin main",
+                                        tint = if (isPinned) palette.accent else palette.inkMuted,
+                                        modifier = Modifier.padding(7.dp).size(16.dp),
+                                    )
+                                }
+                                Surface(
+                                    onClick = { onDeleteDday(dday.id) },
+                                    shape = CircleShape,
+                                    color = palette.surface,
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.danger, modifier = Modifier.padding(7.dp).size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ddayDialogOpen) {
+        var title by remember { mutableStateOf("") }
+        var targetDate by remember { mutableStateOf(java.time.LocalDate.now().plusDays(14).toString()) }
+        AlertDialog(
+            onDismissRequest = { ddayDialogOpen = false },
+            title = { Text("Add Exam / D-Day", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Milestone Title") }, singleLine = true)
+                    OutlinedTextField(value = targetDate, onValueChange = { targetDate = it }, label = { Text("Target Date (YYYY-MM-DD)") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                ClayButton(
+                    onClick = {
+                        if (title.isNotBlank() && targetDate.isNotBlank()) {
+                            onAddDday(title.trim(), targetDate.trim())
+                            ddayDialogOpen = false
+                        }
+                    },
+                    enabled = title.isNotBlank() && targetDate.isNotBlank(),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { ddayDialogOpen = false }) { Text("Cancel") } },
+        )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
     sessions: List<StudySession>,
     subjects: List<Subject>,
+    dayMeta: Map<String, DayMetaRecord> = emptyMap(),
+    targetHours: Double = 2.0,
+    ddays: List<DdayItem> = emptyList(),
+    onToggleDayOff: (String, Boolean, String) -> Unit = { _, _, _ -> },
+    onSaveDiary: (String, Int, String) -> Unit = { _, _, _ -> },
+    onAddBreakLog: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onAddManualSession: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onExportCsv: () -> Unit = {},
 ) {
     val palette = FenrirTheme.palette
     val zone = remember { ZoneId.systemDefault() }
@@ -745,8 +874,14 @@ fun HistoryScreen(
     val monthTitleFmt = remember { DateTimeFormatter.ofPattern("MMMM yyyy") }
     val subjectById = remember(subjects) { subjects.associateBy { it.id } }
 
-    val stats = remember(sessions, subjects) {
-        StudyTimeEngine.computeStudyStatistics(sessions, subjects, 2.0)
+    val stats = remember(sessions, subjects, dayMeta, targetHours) {
+        StudyTimeEngine.computeStudyStatistics(
+            sessions = sessions,
+            subjects = subjects,
+            dailyTargetHours = targetHours,
+            zone = zone,
+            dayMeta = dayMeta,
+        )
     }
     val groupedByDate = remember(stats) {
         stats.calendarByDate.toSortedMap(compareByDescending { it })
@@ -756,6 +891,14 @@ fun HistoryScreen(
     var selectedDate by remember { mutableStateOf(today) }
     val expandedDates = remember { mutableStateMapOf(today.toString() to true) }
     val last30Days = stats.heatmap30Days
+
+    var manualDialogOpen by remember { mutableStateOf(false) }
+    var breakDialogOpen by remember { mutableStateOf(false) }
+    val selectedDateKey = selectedDate.toString()
+    val selMeta = dayMeta[selectedDateKey] ?: DayMetaRecord()
+    var diaryRating by remember(selectedDateKey, selMeta.closingRating) { mutableIntStateOf(selMeta.closingRating) }
+    var diaryNote by remember(selectedDateKey, selMeta.closingComment) { mutableStateOf(selMeta.closingComment) }
+    val ddayDateSet = remember(ddays) { ddays.map { it.targetDate }.toSet() }
 
     val monthGridDays = remember(calendarMonth) {
         val firstOfMonth = calendarMonth.atDay(1)
@@ -808,10 +951,14 @@ fun HistoryScreen(
                 monthGridDays.chunked(7).forEach { week ->
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         week.forEach { d ->
+                            val dk = d.toString()
                             val inMonth = YearMonth.from(d) == calendarMonth
                             val sec = groupedByDate[d]?.totalSeconds ?: 0
+                            val isOff = dayMeta[dk]?.isDayOff == true
+                            val hasDday = dk in ddayDateSet
                             val isSelected = d == selectedDate
                             val bg = when {
+                                isOff && sec <= 0 -> palette.highlight
                                 sec <= 0 -> palette.surfaceSoft
                                 sec < 3600 -> palette.accentSoft
                                 sec < 10800 -> palette.accent.copy(alpha = 0.65f)
@@ -820,13 +967,13 @@ fun HistoryScreen(
                             Surface(
                                 onClick = {
                                     selectedDate = d
-                                    expandedDates[d.toString()] = true
+                                    expandedDates[dk] = true
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (inMonth) bg else bg.copy(alpha = 0.35f),
                                 border = BorderStroke(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) palette.ink else palette.line.copy(alpha = 0.25f),
+                                    width = if (isSelected) 2.dp else if (hasDday) 1.5.dp else 1.dp,
+                                    color = if (isSelected) palette.ink else if (hasDday) palette.accent else palette.line.copy(alpha = 0.25f),
                                 ),
                                 modifier = Modifier.weight(1f).height(42.dp),
                             ) {
@@ -846,6 +993,12 @@ fun HistoryScreen(
                                             style = TabularMonoStyle.copy(fontSize = 9.sp),
                                             color = palette.inkMuted,
                                         )
+                                    } else if (isOff) {
+                                        Text(
+                                            text = "OFF",
+                                            style = TabularMonoStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                            color = palette.ink,
+                                        )
                                     }
                                 }
                             }
@@ -864,6 +1017,171 @@ fun HistoryScreen(
                     style = TabularMonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                     color = palette.ink,
                 )
+            }
+        }
+
+        EditorialCard(containerColor = palette.surface) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        MonoLabel(text = "24-Hour Timeline & Planner")
+                        Text(selectedDateKey, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
+                    }
+                    Surface(
+                        onClick = onExportCsv,
+                        shape = CircleShape,
+                        color = palette.surfaceSoft,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.4f)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Outlined.Download, null, tint = palette.ink, modifier = Modifier.size(14.dp))
+                            Text("CSV", style = MaterialTheme.typography.labelSmall, color = palette.ink)
+                        }
+                    }
+                }
+
+                val dayStartMs = selectedDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                val selSlices = stats.calendarByDate[selectedDate]?.slices ?: emptyList()
+                val selBreaks = selMeta.breaks
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceSoft)
+                        .border(1.dp, palette.line.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                ) {
+                    selBreaks.forEach { brk ->
+                        val bStart = StudyTimeEngine.parseIsoMillis(brk.startTime)
+                        val bEnd = StudyTimeEngine.parseIsoMillis(brk.endTime)
+                        val leftFrac = ((bStart - dayStartMs).toFloat() / 86_400_000f).coerceIn(0f, 1f)
+                        val widthFrac = ((bEnd - bStart).toFloat() / 86_400_000f).coerceIn(0.01f, 1f - leftFrac)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(leftFrac + widthFrac)
+                                .padding(start = 0.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((widthFrac / (leftFrac + widthFrac).coerceAtLeast(0.01f)).coerceIn(0f, 1f))
+                                    .background(palette.highlight)
+                            )
+                        }
+                    }
+                    selSlices.forEach { sl ->
+                        val leftFrac = ((sl.sliceStartMs - dayStartMs).toFloat() / 86_400_000f).coerceIn(0f, 1f)
+                        val widthFrac = ((sl.sliceEndMs - sl.sliceStartMs).toFloat() / 86_400_000f).coerceIn(0.015f, 1f - leftFrac)
+                        val sub = subjectById[sl.session.subjectId]
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(leftFrac + widthFrac),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((widthFrac / (leftFrac + widthFrac).coerceAtLeast(0.01f)).coerceIn(0f, 1f))
+                                    .background(parseHexColor(sub?.color))
+                            )
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("00:00", "06:00", "12:00", "18:00", "24:00").forEach { lbl ->
+                        Text(lbl, style = TabularMonoStyle.copy(fontSize = 9.sp), color = palette.inkMuted)
+                    }
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClayButton(
+                        onClick = { manualDialogOpen = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp))
+                        Text(" Study Block", style = MaterialTheme.typography.labelMedium)
+                    }
+                    EditorialOutlinedButton(
+                        onClick = { breakDialogOpen = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Icon(Icons.Outlined.Coffee, null, modifier = Modifier.size(15.dp))
+                        Text(" Break Tag", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Surface(
+                        onClick = { onToggleDayOff(selectedDateKey, !selMeta.isDayOff, if (selMeta.isDayOff) "" else "Rest Day") },
+                        shape = CircleShape,
+                        color = if (selMeta.isDayOff) palette.highlight else palette.surfaceSoft,
+                        border = BorderStroke(1.dp, if (selMeta.isDayOff) palette.line else palette.lineSubtle),
+                    ) {
+                        Text(
+                            text = if (selMeta.isDayOff) "Day Off Active" else "Set Day Off",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                if (selBreaks.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        selBreaks.forEach { b ->
+                            EditorialPill(
+                                text = "${b.tag}: ${formatDurationShort(b.durationSeconds)}",
+                                containerColor = palette.highlight.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+                }
+
+                HairlineDivider()
+                MonoLabel(text = "Daily Closing Diary")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (star in 1..5) {
+                        Surface(
+                            onClick = { diaryRating = star },
+                            shape = CircleShape,
+                            color = if (star <= diaryRating) palette.highlight else palette.surfaceSoft,
+                        ) {
+                            Icon(
+                                imageVector = if (star <= diaryRating) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                contentDescription = "$star star",
+                                tint = if (star <= diaryRating) palette.accent else palette.inkMuted,
+                                modifier = Modifier.padding(6.dp).size(18.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (diaryRating > 0) "$diaryRating / 5 Focus Rating" else "Rate today's focus",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                    )
+                }
+                OutlinedTextField(
+                    value = diaryNote,
+                    onValueChange = { diaryNote = it },
+                    label = { Text("Closing reflection") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                EditorialOutlinedButton(
+                    onClick = { onSaveDiary(selectedDateKey, diaryRating.coerceAtLeast(1), diaryNote) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Daily Reflection", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -992,6 +1310,94 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    if (manualDialogOpen) {
+        val activeSubs = subjects.filter { !it.archived }
+        var subId by remember { mutableStateOf(activeSubs.firstOrNull()?.id ?: "") }
+        var startInput by remember { mutableStateOf("09:00") }
+        var endInput by remember { mutableStateOf("10:30") }
+        AlertDialog(
+            onDismissRequest = { manualDialogOpen = false },
+            title = { Text("Log Manual Study ($selectedDateKey)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activeSubs.isNotEmpty()) {
+                        MonoLabel(text = "Subject")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            activeSubs.forEach { sub ->
+                                val chosen = sub.id == subId
+                                Surface(
+                                    onClick = { subId = sub.id },
+                                    shape = CircleShape,
+                                    color = if (chosen) palette.highlight else palette.surfaceSoft,
+                                    border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
+                                ) {
+                                    Text(sub.name, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = startInput, onValueChange = { startInput = it }, label = { Text("Start HH:mm") }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = endInput, onValueChange = { endInput = it }, label = { Text("End HH:mm") }, modifier = Modifier.weight(1f))
+                    }
+                }
+            },
+            confirmButton = {
+                ClayButton(
+                    onClick = {
+                        if (subId.isNotBlank()) {
+                            onAddManualSession(subId, selectedDateKey, startInput, endInput)
+                            manualDialogOpen = false
+                        }
+                    },
+                    enabled = subId.isNotBlank(),
+                ) { Text("Log Study") }
+            },
+            dismissButton = { TextButton(onClick = { manualDialogOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (breakDialogOpen) {
+        var tag by remember { mutableStateOf("Meal") }
+        var startInput by remember { mutableStateOf("13:00") }
+        var endInput by remember { mutableStateOf("13:30") }
+        AlertDialog(
+            onDismissRequest = { breakDialogOpen = false },
+            title = { Text("Log Tagged Break ($selectedDateKey)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MonoLabel(text = "Break Tag")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Meal", "Rest", "Walk", "Nap", "Recharge", "Other").forEach { t ->
+                            val chosen = t == tag
+                            Surface(
+                                onClick = { tag = t },
+                                shape = CircleShape,
+                                color = if (chosen) palette.highlight else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
+                            ) {
+                                Text(t, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = startInput, onValueChange = { startInput = it }, label = { Text("Start HH:mm") }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = endInput, onValueChange = { endInput = it }, label = { Text("End HH:mm") }, modifier = Modifier.weight(1f))
+                    }
+                }
+            },
+            confirmButton = {
+                ClayButton(
+                    onClick = {
+                        onAddBreakLog(selectedDateKey, startInput, endInput, tag)
+                        breakDialogOpen = false
+                    },
+                ) { Text("Log Break") }
+            },
+            dismissButton = { TextButton(onClick = { breakDialogOpen = false }) { Text("Cancel") } },
+        )
     }
 }
 
