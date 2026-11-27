@@ -5,8 +5,8 @@
     <strong>Calm, editorial focus rooms, shared study timers, habit routines & Focus Guard synced live with FenrirStudy Web.</strong>
   </p>
   <p>
-    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.1.0.apk">
-      <img src="https://img.shields.io/badge/Download_APK-v1.1.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.2.0.apk">
+      <img src="https://img.shields.io/badge/Download_APK-v1.2.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
     </a>
     <a href="https://github.com/ankitxrishav/FenrirStudy">
       <img src="https://img.shields.io/badge/Web_Companion-FenrirStudy-24201B?style=for-the-badge&logo=nextdotjs&logoColor=FFF9EF" alt="Web Companion" />
@@ -76,7 +76,7 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
 
 ## Download & Sync With Web
 
-1. Grab the latest signed release binary from [**GitHub Releases (`FenrirStudy-v1.1.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.1.0.apk) (or via the **Android APK** button in FenrirStudy Web).
+1. Grab the latest signed release binary from [**GitHub Releases (`FenrirStudy-v1.2.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.2.0.apk) (or via the **Android APK** button in FenrirStudy Web).
 2. Install on any device running **Android 8.0+ (API 26+)**.
 3. Sign in with the same account used on **FenrirStudy Web** to sync your rooms, sessions, subjects, settings, and routines automatically.
 
@@ -104,6 +104,14 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
    ./gradlew testDebugUnitTest assembleDebug
    ./gradlew assembleRelease
    ```
+
+---
+
+## v1.2.0 Upgrades
+
+- **Cross-Midnight Engine (`StudyTimeEngine.kt`)**: Splits completed and live study intervals at local calendar midnight (`00:00:00`) and 24-hour boundaries to guarantee 1:1 daily, weekly, monthly, and hourly parity with FenrirStudy Web.
+- **Event-Driven Live Room Sync**: Streams `studying`, `paused`, and `stopped` transitions immediately with a 25s heartbeat across all joined rooms, plus live 1-second peer timer ticking and date-stamped peer caches.
+- **YPT-Style Analytics & Calendar**: Interactive monthly study calendar with tap-a-day session slices, Today vs. Yesterday comparison deltas, 24h Hourly Rhythm, Personal Bests, and transactional deduplicated session writes (`versionCode 3` / `1.2.0`).
 
 ---
 

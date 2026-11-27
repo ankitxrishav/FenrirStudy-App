@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
@@ -77,6 +78,7 @@ import fenrir.build.blocker.FocusGuardManager
 import fenrir.build.blocker.InstalledAppInfo
 import fenrir.build.data.model.StartPagePreference
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.UserProfile
@@ -97,10 +99,13 @@ import fenrir.build.ui.theme.TabularMonoStyle
 import fenrir.build.ui.theme.parseHexColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -621,13 +626,19 @@ fun SubjectsScreen(
 @Composable
 fun GoalsScreen(
     userProfile: UserProfile?,
+    sessions: List<StudySession> = emptyList(),
     onSaveDailyTarget: (Double) -> Unit,
 ) {
     val palette = FenrirTheme.palette
     val savedTarget = (userProfile?.settings?.studyTargetHours ?: 2.0).coerceIn(1.0, 12.0)
     var sliderHours by remember(savedTarget) { mutableDoubleStateOf(savedTarget) }
 
-    val todaySec = userProfile?.todaySeconds ?: 0
+    val stats = remember(sessions, savedTarget) {
+        StudyTimeEngine.computeStudyStatistics(sessions, emptyList(), savedTarget)
+    }
+    val todaySec = if (sessions.isNotEmpty()) stats.timeToday else (userProfile?.todaySeconds ?: 0)
+    val streakDays = if (sessions.isNotEmpty()) stats.currentStreak else (userProfile?.streak ?: 0)
+    val bestStreakDays = stats.bestStreak
     val targetSec = (savedTarget * 3600.0).toInt().coerceAtLeast(1)
     val pct = (todaySec.toFloat() / targetSec.toFloat()).coerceIn(0f, 1f)
     val remaining = max(0, targetSec - todaySec)
@@ -678,10 +689,10 @@ fun GoalsScreen(
             ) {
                 Column {
                     MonoLabel(text = "Consistency Streak")
-                    Text("${userProfile?.streak ?: 0} days active", style = MaterialTheme.typography.headlineSmall, color = palette.ink, fontWeight = FontWeight.Bold)
+                    Text("$streakDays days active", style = MaterialTheme.typography.headlineSmall, color = palette.ink, fontWeight = FontWeight.Bold)
                 }
                 EditorialPill(
-                    text = "${userProfile?.todaySessions ?: 0} sessions today",
+                    text = "Best ${max(streakDays, bestStreakDays)}d",
                     containerColor = palette.surface,
                 )
             }
@@ -731,17 +742,28 @@ fun HistoryScreen(
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val monthTitleFmt = remember { DateTimeFormatter.ofPattern("MMMM yyyy") }
     val subjectById = remember(subjects) { subjects.associateBy { it.id } }
 
-    val groupedByDate = remember(sessions) {
-        sessions.groupBy { s ->
-            runCatching { Instant.parse(s.startTime).atZone(zone).toLocalDate() }
-                .getOrElse { today }
-        }.toSortedMap(compareByDescending { it })
+    val stats = remember(sessions, subjects) {
+        StudyTimeEngine.computeStudyStatistics(sessions, subjects, 2.0)
+    }
+    val groupedByDate = remember(stats) {
+        stats.calendarByDate.toSortedMap(compareByDescending { it })
     }
 
+    var calendarMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    var selectedDate by remember { mutableStateOf(today) }
     val expandedDates = remember { mutableStateMapOf(today.toString() to true) }
-    val last30Days = remember(today) { (29 downTo 0).map { today.minusDays(it.toLong()) } }
+    val last30Days = stats.heatmap30Days
+
+    val monthGridDays = remember(calendarMonth) {
+        val firstOfMonth = calendarMonth.atDay(1)
+        val lastOfMonth = calendarMonth.atEndOfMonth()
+        val start = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val end = lastOfMonth.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
+        generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }.toList()
+    }
 
     Column(
         modifier = Modifier
@@ -749,6 +771,102 @@ fun HistoryScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        EditorialCard(containerColor = palette.surface) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(calendarMonth.atDay(1).format(monthTitleFmt), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = { calendarMonth = calendarMonth.minusMonths(1) },
+                        shape = CircleShape,
+                        color = palette.surfaceSoft,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.35f)),
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Prev month", tint = palette.ink, modifier = Modifier.padding(6.dp).size(18.dp))
+                    }
+                    Surface(
+                        onClick = { calendarMonth = calendarMonth.plusMonths(1) },
+                        shape = CircleShape,
+                        color = palette.surfaceSoft,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.35f)),
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next month", tint = palette.ink, modifier = Modifier.padding(6.dp).size(18.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf("M", "T", "W", "T", "F", "S", "S").forEach { d ->
+                    Text(d, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted, modifier = Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                monthGridDays.chunked(7).forEach { week ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        week.forEach { d ->
+                            val inMonth = YearMonth.from(d) == calendarMonth
+                            val sec = groupedByDate[d]?.totalSeconds ?: 0
+                            val isSelected = d == selectedDate
+                            val bg = when {
+                                sec <= 0 -> palette.surfaceSoft
+                                sec < 3600 -> palette.accentSoft
+                                sec < 10800 -> palette.accent.copy(alpha = 0.65f)
+                                else -> palette.accent
+                            }
+                            Surface(
+                                onClick = {
+                                    selectedDate = d
+                                    expandedDates[d.toString()] = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (inMonth) bg else bg.copy(alpha = 0.35f),
+                                border = BorderStroke(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) palette.ink else palette.line.copy(alpha = 0.25f),
+                                ),
+                                modifier = Modifier.weight(1f).height(42.dp),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(2.dp),
+                                ) {
+                                    Text(
+                                        text = d.dayOfMonth.toString(),
+                                        style = TabularMonoStyle.copy(fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
+                                        color = palette.ink,
+                                    )
+                                    if (sec > 0) {
+                                        Text(
+                                            text = "${sec / 60}m",
+                                            style = TabularMonoStyle.copy(fontSize = 9.sp),
+                                            color = palette.inkMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val selRec = groupedByDate[selectedDate]
+            Spacer(Modifier.height(10.dp))
+            HairlineDivider()
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Selected · $selectedDate", style = MaterialTheme.typography.labelMedium, color = palette.inkMuted)
+                Text(
+                    text = formatDurationShort(selRec?.totalSeconds ?: 0),
+                    style = TabularMonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                    color = palette.ink,
+                )
+            }
+        }
+
         EditorialCard(containerColor = palette.surfaceSoft) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -756,15 +874,14 @@ fun HistoryScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MonoLabel(text = "30-Day Activity")
-                EditorialPill(text = "${sessions.size} sessions")
+                EditorialPill(text = "Total ${formatDurationShort(stats.timeAllTime)}")
             }
             Spacer(modifier = Modifier.height(12.dp))
             val rows = last30Days.chunked(6)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 rows.forEach { weekSlice ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        weekSlice.forEach { day ->
-                            val sec = groupedByDate[day]?.sumOf { it.duration } ?: 0
+                        weekSlice.forEach { (day, sec) ->
                             val bg = when {
                                 sec <= 0 -> palette.surface
                                 sec < 1800 -> palette.accentSoft
@@ -778,6 +895,10 @@ fun HistoryScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(bg)
                                     .border(1.dp, palette.line.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        selectedDate = day
+                                        expandedDates[day.toString()] = true
+                                    }
                             )
                         }
                     }
@@ -793,10 +914,9 @@ fun HistoryScreen(
                 }
             }
         } else {
-            groupedByDate.forEach { (date, daySessions) ->
+            groupedByDate.forEach { (date, dayRec) ->
                 val dateKey = date.toString()
                 val expanded = expandedDates[dateKey] == true
-                val daySeconds = daySessions.sumOf { it.duration }
                 val heading = when (date) {
                     today -> "Today · $dateKey"
                     today.minusDays(1) -> "Yesterday · $dateKey"
@@ -813,7 +933,7 @@ fun HistoryScreen(
                     ) {
                         Column {
                             Text(heading, style = MaterialTheme.typography.titleMedium, color = palette.ink, fontWeight = FontWeight.Bold)
-                            Text("${daySessions.size} sessions · ${formatDurationShort(daySeconds)}", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+                            Text("${dayRec.sessionCount} sessions · ${formatDurationShort(dayRec.totalSeconds)}", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
                         }
                         Icon(
                             imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -827,11 +947,20 @@ fun HistoryScreen(
                         HairlineDivider()
                         Spacer(modifier = Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            daySessions.sortedByDescending { it.startTime }.forEach { s ->
+                            dayRec.slices.forEach { slice ->
+                                val s = slice.session
                                 val sub = subjectById[s.subjectId]
-                                val startLabel = runCatching {
-                                    Instant.parse(s.startTime).atZone(zone).format(timeFormatter)
-                                }.getOrDefault("--:--")
+                                val startLabel = Instant.ofEpochMilli(slice.sliceStartMs).atZone(zone).format(timeFormatter)
+                                val endLabel = if (slice.continuesIntoNextDay) {
+                                    "24:00"
+                                } else {
+                                    Instant.ofEpochMilli(slice.sliceEndMs).atZone(zone).format(timeFormatter)
+                                }
+                                val midnightNote = when {
+                                    slice.continuesFromPrevDay -> " · Continued"
+                                    slice.continuesIntoNextDay -> " · Crosses midnight"
+                                    else -> ""
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -846,13 +975,13 @@ fun HistoryScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(sub?.name ?: "Study", style = MaterialTheme.typography.bodyMedium, color = palette.ink, fontWeight = FontWeight.Medium)
                                         Text(
-                                            text = "$startLabel · ${s.mode.replaceFirstChar { it.uppercase() }} · Focus ${s.focusScore}%",
+                                            text = "$startLabel–$endLabel · ${s.mode.replaceFirstChar { it.uppercase() }}$midnightNote",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = palette.inkMuted,
                                         )
                                     }
                                     Text(
-                                        text = formatDurationShort(s.duration),
+                                        text = formatDurationShort(slice.sliceSeconds),
                                         style = TabularMonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                                         color = palette.ink,
                                     )

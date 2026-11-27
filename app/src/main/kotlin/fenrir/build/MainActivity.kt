@@ -357,6 +357,7 @@ private fun FenrirAppRoot(
                         )
                         SecondaryRoute.GOALS -> GoalsScreen(
                             userProfile = userProfile,
+                            sessions = sessions,
                             onSaveDailyTarget = { viewModel.saveDailyTargetHours(it) },
                         )
                         SecondaryRoute.HISTORY -> HistoryScreen(

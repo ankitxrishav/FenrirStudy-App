@@ -33,8 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,8 +59,10 @@ import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.formatDurationShort
+import kotlinx.coroutines.delay
 import fenrir.build.ui.theme.ClayButton
 import fenrir.build.ui.theme.EditorialCard
 import fenrir.build.ui.theme.EditorialOutlinedButton
@@ -580,14 +584,20 @@ fun RoomGoalsAndChallengesTab(
 fun RoomLeaderboardTab(members: List<RoomMember>, currentUid: String) {
     val palette = FenrirTheme.palette
     var period by remember { mutableStateOf("today") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val hasRunning = members.any { it.timerStatus == "running" }
 
-    fun statsFor(m: RoomMember): Pair<Int, Int> = when (period) {
-        "weekly" -> m.weeklySeconds to m.weeklySessions
-        "monthly" -> m.monthlySeconds to m.monthlySessions
-        else -> m.todaySeconds to m.todaySessions
+    LaunchedEffect(hasRunning) {
+        nowMs = System.currentTimeMillis()
+        while (hasRunning) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
     }
 
-    val ranked = members.sortedByDescending { statsFor(it).first }
+    val ranked = members
+        .map { m -> m to StudyTimeEngine.getEffectiveMemberPeriodStats(m, period, nowMs) }
+        .sortedByDescending { it.second.first }
 
     EditorialCard(containerColor = palette.surface) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -620,8 +630,8 @@ fun RoomLeaderboardTab(members: List<RoomMember>, currentUid: String) {
             if (ranked.isEmpty()) {
                 Text("No members ranked yet.", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
             } else {
-                ranked.forEachIndexed { idx, m ->
-                    val (sec, count) = statsFor(m)
+                ranked.forEachIndexed { idx, (m, pairStats) ->
+                    val (sec, count) = pairStats
                     val isMe = m.userId == currentUid
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -637,7 +647,11 @@ fun RoomLeaderboardTab(members: List<RoomMember>, currentUid: String) {
                             Text("#${idx + 1}", style = TabularMonoStyle.copy(fontWeight = FontWeight.Bold), color = palette.ink)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(m.displayName.ifBlank { "Member" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                                Text("$count sessions", style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
+                                Text(
+                                    text = if (m.timerStatus == "running") "$count sessions · Live" else "$count sessions",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.inkMuted,
+                                )
                             }
                             Text(formatDurationShort(sec), style = TabularMonoStyle.copy(fontWeight = FontWeight.Bold), color = palette.ink)
                         }
@@ -655,15 +669,12 @@ fun RoomAnalyticsTab(
     subjects: List<Subject>,
 ) {
     val palette = FenrirTheme.palette
-    val totalToday = members.sumOf { it.todaySeconds }
-    val totalWeek = members.sumOf { it.weeklySeconds }
+    val nowMs = System.currentTimeMillis()
+    val keys = remember(nowMs) { StudyTimeEngine.getPeriodKeys(nowMs) }
+    val totalToday = members.sumOf { StudyTimeEngine.getEffectiveMemberPeriodStats(it, "today", nowMs).first }
+    val totalWeek = members.sumOf { StudyTimeEngine.getEffectiveMemberPeriodStats(it, "weekly", nowMs).first }
     val dayTotals = remember(recentSessions) {
-        val map = mutableMapOf<String, Int>()
-        recentSessions.forEach { s ->
-            val day = s.startTime.take(10)
-            map[day] = (map[day] ?: 0) + s.duration
-        }
-        map
+        StudyTimeEngine.sliceSessionsByDate(recentSessions, 14).associate { it.first.toString() to it.second }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -704,12 +715,15 @@ fun RoomAnalyticsTab(
         EditorialCard(containerColor = palette.surface) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 MonoLabel(text = "Room Subject Breakdown Today")
-                val combined = remember(members) {
+                val combined = remember(members, keys.todayDateKey) {
                     val map = mutableMapOf<String, Pair<String, Int>>()
                     members.forEach { m ->
-                        m.todaySubjectBreakdown.forEach { b ->
-                            val cur = map[b.name]
-                            map[b.name] = b.color to ((cur?.second ?: 0) + b.seconds)
+                        val fresh = m.todayStatsDate.isBlank() || m.todayStatsDate == keys.todayDateKey
+                        if (fresh) {
+                            m.todaySubjectBreakdown.forEach { b ->
+                                val cur = map[b.name]
+                                map[b.name] = b.color to ((cur?.second ?: 0) + b.seconds)
+                            }
                         }
                     }
                     map.entries.sortedByDescending { it.value.second }

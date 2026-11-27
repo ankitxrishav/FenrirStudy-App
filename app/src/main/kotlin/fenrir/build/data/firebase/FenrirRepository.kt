@@ -18,7 +18,9 @@ import fenrir.build.data.model.RoomMember
 import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerState
 import fenrir.build.data.model.UserProfile
@@ -27,11 +29,10 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
-import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.temporal.TemporalAdjusters
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -180,81 +181,52 @@ class FenrirRepository {
         val todaySubjectBreakdown: Map<String, Int> = emptyMap(),
     )
 
-    suspend fun computeAndSyncPeriodicStats(uid: String, selectedSubjectId: String?): PeriodicStats {
+    suspend fun computeAndSyncPeriodicStats(
+        uid: String,
+        selectedSubjectId: String?,
+        targetHours: Double = 2.0,
+    ): PeriodicStats {
         val snap = firestore.collection("sessions").whereEqualTo("userId", uid).get().await()
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val todayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
-        val weekStartMs = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            .atStartOfDay(zone).toInstant().toEpochMilli()
-        val monthStartMs = today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
-
-        var todaySec = 0
-        var todayCount = 0
-        var weekSec = 0
-        var weekCount = 0
-        var monthSec = 0
-        var monthCount = 0
-        var allSec = 0
-        var allCount = 0
-        var currentSubSec = 0
-        val breakdown = mutableMapOf<String, Int>()
-
-        snap.documents.forEach { d ->
-            val session = d.toStudySession() ?: return@forEach
-            val ms = runCatching { Instant.parse(session.startTime).toEpochMilli() }.getOrDefault(0L)
-            if (ms <= 0L) return@forEach
-            allSec += session.duration
-            allCount++
-            if (ms >= todayStartMs) {
-                todaySec += session.duration
-                todayCount++
-                if (!selectedSubjectId.isNullOrBlank() && session.subjectId == selectedSubjectId) {
-                    currentSubSec += session.duration
-                }
-                if (session.subjectId.isNotBlank()) {
-                    breakdown[session.subjectId] = (breakdown[session.subjectId] ?: 0) + session.duration
-                }
-            }
-            if (ms >= weekStartMs) {
-                weekSec += session.duration
-                weekCount++
-            }
-            if (ms >= monthStartMs) {
-                monthSec += session.duration
-                monthCount++
-            }
-        }
+        val allSessions = snap.documents.mapNotNull { it.toStudySession() }
+        val nowMs = System.currentTimeMillis()
+        val summary = StudyTimeEngine.computePeriodicStats(allSessions, selectedSubjectId, nowMs)
+        val fullStats = StudyTimeEngine.computeStudyStatistics(allSessions, emptyList(), targetHours, nowMs)
 
         val stats = PeriodicStats(
-            todaySeconds = todaySec,
-            todaySessions = todayCount,
-            weeklySeconds = weekSec,
-            weeklySessions = weekCount,
-            monthlySeconds = monthSec,
-            monthlySessions = monthCount,
-            allTimeSeconds = allSec,
-            allTimeSessions = allCount,
-            currentSubjectTodaySeconds = currentSubSec,
-            todaySubjectBreakdown = breakdown,
+            todaySeconds = summary.todaySeconds,
+            todaySessions = summary.todaySessions,
+            weeklySeconds = summary.weeklySeconds,
+            weeklySessions = summary.weeklySessions,
+            monthlySeconds = summary.monthlySeconds,
+            monthlySessions = summary.monthlySessions,
+            allTimeSeconds = summary.allTimeSeconds,
+            allTimeSessions = summary.allTimeSessions,
+            currentSubjectTodaySeconds = summary.currentSubjectTodaySeconds,
+            todaySubjectBreakdown = summary.todaySubjectBreakdown,
         )
 
+        val streakUpdates = mutableMapOf<String, Any>(
+            "todaySeconds" to stats.todaySeconds,
+            "todaySessions" to stats.todaySessions,
+            "weeklySeconds" to stats.weeklySeconds,
+            "weeklySessions" to stats.weeklySessions,
+            "monthlySeconds" to stats.monthlySeconds,
+            "monthlySessions" to stats.monthlySessions,
+            "allTimeSeconds" to stats.allTimeSeconds,
+            "allTimeSessions" to stats.allTimeSessions,
+            "currentSubjectTodaySeconds" to stats.currentSubjectTodaySeconds,
+            "todaySubjectBreakdown" to stats.todaySubjectBreakdown,
+            "todayStatsDate" to summary.periodKeys.todayDateKey,
+            "weeklyStatsKey" to summary.periodKeys.weekKey,
+            "monthlyStatsKey" to summary.periodKeys.monthKey,
+            "streak" to fullStats.currentStreak,
+        )
+        if (fullStats.currentStreak > 0 && summary.todaySeconds >= (targetHours * 3600.0).toInt()) {
+            streakUpdates["lastStreakUpdate"] = summary.periodKeys.todayDateKey
+        }
+
         runCatching {
-            firestore.collection("users").document(uid).set(
-                mapOf(
-                    "todaySeconds" to stats.todaySeconds,
-                    "todaySessions" to stats.todaySessions,
-                    "weeklySeconds" to stats.weeklySeconds,
-                    "weeklySessions" to stats.weeklySessions,
-                    "monthlySeconds" to stats.monthlySeconds,
-                    "monthlySessions" to stats.monthlySessions,
-                    "allTimeSeconds" to stats.allTimeSeconds,
-                    "allTimeSessions" to stats.allTimeSessions,
-                    "currentSubjectTodaySeconds" to stats.currentSubjectTodaySeconds,
-                    "todaySubjectBreakdown" to stats.todaySubjectBreakdown,
-                ),
-                SetOptions.merge(),
-            ).await()
+            firestore.collection("users").document(uid).set(streakUpdates, SetOptions.merge()).await()
         }
         return stats
     }
@@ -277,43 +249,93 @@ class FenrirRepository {
         subjectId: String,
         existingState: TimerState?,
     ) {
-        val isResuming = existingState?.status == "paused"
-        val accumulated = if (isResuming) existingState.accumulatedTime else 0.0
-        val initialDuration = if (isResuming) existingState.initialDuration else {
-            if (mode == "pomodoro") durationMinutes * 60 else 0
-        }
-        val payload = mutableMapOf<String, Any?>(
-            "userId" to uid,
-            "status" to "running",
-            "mode" to mode,
-            "initialDuration" to initialDuration,
-            "accumulatedTime" to accumulated,
-            "startedAt" to FieldValue.serverTimestamp(),
-            "subjectId" to subjectId,
-        )
-        if (!isResuming || existingState.sessionStartTimeMillis == 0L) {
-            payload["sessionStartTime"] = FieldValue.serverTimestamp()
-        }
-        firestore.collection("timerStates").document(uid)
-            .set(payload, SetOptions.merge())
-            .await()
+        val ref = firestore.collection("timerStates").document(uid)
+        val fallbackSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
+        val nowMs = System.currentTimeMillis()
+
+        firestore.runTransaction { tx ->
+            val snap = tx.get(ref)
+            val cur = snap.toTimerState() ?: existingState
+            if (cur?.status == "running") return@runTransaction null
+
+            val isResuming = cur?.status == "paused"
+            val accumulated = if (isResuming) cur.accumulatedTime else 0.0
+            val initialDuration = if (isResuming && cur.initialDuration > 0) {
+                cur.initialDuration
+            } else {
+                if (mode == "pomodoro") durationMinutes * 60 else 0
+            }
+            val sessionId = if (isResuming && !cur.activeSessionId.isNullOrBlank()) {
+                cur.activeSessionId
+            } else {
+                fallbackSessionId
+            }
+            val segmentsList = if (isResuming) {
+                cur.completedSegments.map { mapOf("startTime" to it.startTime, "endTime" to it.endTime) }
+            } else {
+                emptyList()
+            }
+            val pauseCount = if (isResuming) cur.pauseCount else 0
+
+            val payload = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "status" to "running",
+                "mode" to mode,
+                "initialDuration" to initialDuration,
+                "accumulatedTime" to accumulated,
+                "startedAt" to FieldValue.serverTimestamp(),
+                "currentSegmentStart" to FieldValue.serverTimestamp(),
+                "clientStartedAtMs" to nowMs,
+                "subjectId" to subjectId,
+                "activeSessionId" to sessionId,
+                "pauseCount" to pauseCount,
+                "completedSegments" to segmentsList,
+            )
+            if (!isResuming || cur.sessionStartTimeMillis == 0L) {
+                payload["sessionStartTime"] = FieldValue.serverTimestamp()
+            }
+            tx.set(ref, payload, SetOptions.merge())
+            null
+        }.await()
     }
 
     suspend fun pauseTimer(uid: String, state: TimerState) {
-        if (state.status != "running") return
-        val elapsedSinceStart = if (state.startedAtMillis > 0L) {
-            max(0.0, (System.currentTimeMillis() - state.startedAtMillis) / 1000.0)
-        } else 0.0
-        firestore.collection("timerStates").document(uid)
-            .set(
+        val ref = firestore.collection("timerStates").document(uid)
+        val nowMs = System.currentTimeMillis()
+
+        firestore.runTransaction { tx ->
+            val snap = tx.get(ref)
+            val cur = snap.toTimerState() ?: state
+            if (cur.status != "running") return@runTransaction null
+
+            val startedMs = if (cur.startedAtMillis > 0L) cur.startedAtMillis else cur.clientStartedAtMs
+            if (startedMs <= 0L) return@runTransaction null
+            val segStartMs = if (cur.currentSegmentStartMillis > 0L) cur.currentSegmentStartMillis else startedMs
+            val elapsedSinceStart = max(0.0, (nowMs - startedMs) / 1000.0)
+
+            val nextSegs = cur.completedSegments.toMutableList()
+            if (nowMs > segStartMs) {
+                nextSegs += StudySegment(
+                    startTime = Instant.ofEpochMilli(segStartMs).toString(),
+                    endTime = Instant.ofEpochMilli(nowMs).toString(),
+                )
+            }
+
+            tx.set(
+                ref,
                 mapOf(
                     "status" to "paused",
-                    "accumulatedTime" to (state.accumulatedTime + elapsedSinceStart),
+                    "accumulatedTime" to (cur.accumulatedTime + elapsedSinceStart),
                     "startedAt" to null,
+                    "currentSegmentStart" to null,
+                    "clientStartedAtMs" to null,
+                    "pauseCount" to (cur.pauseCount + 1),
+                    "completedSegments" to nextSegs.map { mapOf("startTime" to it.startTime, "endTime" to it.endTime) },
                 ),
                 SetOptions.merge(),
             )
-            .await()
+            null
+        }.await()
     }
 
     suspend fun resetTimer(uid: String, mode: String, durationMinutes: Int) {
@@ -325,6 +347,11 @@ class FenrirRepository {
                     "mode" to mode,
                     "accumulatedTime" to 0,
                     "startedAt" to null,
+                    "currentSegmentStart" to null,
+                    "clientStartedAtMs" to null,
+                    "activeSessionId" to null,
+                    "pauseCount" to 0,
+                    "completedSegments" to emptyList<Map<String, Any>>(),
                     "initialDuration" to if (mode == "pomodoro") durationMinutes * 60 else 0,
                 ),
                 SetOptions.merge(),
@@ -340,6 +367,16 @@ class FenrirRepository {
         }
     }
 
+    private data class ClaimedStopState(
+        val sessionId: String,
+        val subjectId: String,
+        val mode: String,
+        val sessionStartMs: Long,
+        val totalElapsed: Double,
+        val pauseCount: Int,
+        val segments: List<StudySegment>,
+    )
+
     suspend fun stopAndSaveSession(
         uid: String,
         timerState: TimerState,
@@ -348,68 +385,110 @@ class FenrirRepository {
         durationMinutesFallback: Int,
         activeRoomId: String?,
     ): Int {
-        firestore.collection("timerStates").document(uid)
-            .set(
+        val ref = firestore.collection("timerStates").document(uid)
+        val fallbackSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
+        val nowMs = System.currentTimeMillis()
+
+        val claimed = firestore.runTransaction { tx ->
+            val snap = tx.get(ref)
+            val cur = snap.toTimerState() ?: return@runTransaction null
+            if (cur.status == "stopped") return@runTransaction null
+
+            var totalElapsed = cur.accumulatedTime
+            val segs = cur.completedSegments.toMutableList()
+            if (cur.status == "running") {
+                val startedMs = if (cur.startedAtMillis > 0L) cur.startedAtMillis else cur.clientStartedAtMs
+                val segStartMs = if (cur.currentSegmentStartMillis > 0L) cur.currentSegmentStartMillis else startedMs
+                if (startedMs > 0L && nowMs > startedMs) {
+                    totalElapsed += (nowMs - startedMs) / 1000.0
+                }
+                if (segStartMs > 0L && nowMs > segStartMs) {
+                    segs += StudySegment(
+                        startTime = Instant.ofEpochMilli(segStartMs).toString(),
+                        endTime = Instant.ofEpochMilli(nowMs).toString(),
+                    )
+                }
+            }
+
+            tx.set(
+                ref,
                 mapOf(
                     "status" to "stopped",
                     "accumulatedTime" to 0,
                     "startedAt" to null,
-                    "initialDuration" to if (timerState.mode == "pomodoro") durationMinutesFallback * 60 else 0,
+                    "currentSegmentStart" to null,
+                    "clientStartedAtMs" to null,
+                    "activeSessionId" to null,
+                    "pauseCount" to 0,
+                    "completedSegments" to emptyList<Map<String, Any>>(),
+                    "initialDuration" to if (cur.mode == "pomodoro") durationMinutesFallback * 60 else 0,
                 ),
                 SetOptions.merge(),
             )
-            .await()
 
-        var finalElapsed = timerState.accumulatedTime
-        if (timerState.status == "running" && timerState.startedAtMillis > 0L) {
-            finalElapsed += max(0.0, (System.currentTimeMillis() - timerState.startedAtMillis) / 1000.0)
+            ClaimedStopState(
+                sessionId = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: fallbackSessionId,
+                subjectId = cur.subjectId,
+                mode = cur.mode,
+                sessionStartMs = cur.sessionStartTimeMillis.takeIf { it > 0L }
+                    ?: StudyTimeEngine.parseIsoMillis(segs.firstOrNull()?.startTime).takeIf { it > 0L }
+                    ?: nowMs,
+                totalElapsed = totalElapsed,
+                pauseCount = cur.pauseCount,
+                segments = segs,
+            )
+        }.await() ?: return 0
+
+        val targetHours = userProfile?.settings?.studyTargetHours ?: 2.0
+        val statsBefore = computeAndSyncPeriodicStats(uid, claimed.subjectId, targetHours)
+        var finalDuration = claimed.totalElapsed.roundToInt()
+
+        val todaySliceRatio = if (claimed.segments.isNotEmpty() && finalDuration > 0) {
+            val todayPart = StudyTimeEngine.computeRunningTimerTodaySeconds(
+                TimerState(
+                    status = "paused",
+                    subjectId = claimed.subjectId,
+                    sessionStartTimeMillis = claimed.sessionStartMs,
+                    accumulatedTime = finalDuration.toDouble(),
+                    completedSegments = claimed.segments,
+                ),
+                nowMs,
+            )
+            (todayPart.toDouble() / finalDuration.toDouble()).coerceIn(0.0, 1.0)
+        } else 1.0
+
+        if (todaySliceRatio > 0.0) {
+            val remainingSub = max(0, 21600 - statsBefore.currentSubjectTodaySeconds)
+            val remainingDay = max(0, 79200 - statsBefore.todaySeconds)
+            val maxTodaySec = min(remainingSub, remainingDay)
+            val cappedTotal = (maxTodaySec / todaySliceRatio).roundToInt()
+            if (finalDuration > cappedTotal) finalDuration = cappedTotal
         }
 
-        val stats = computeAndSyncPeriodicStats(uid, timerState.subjectId)
-        val remainingSubject = max(0, 21600 - stats.currentSubjectTodaySeconds)
-        val remainingDaily = max(0, 79200 - stats.todaySeconds)
-        val effectiveLimit = min(remainingSubject, remainingDaily)
-        val finalDuration = min(effectiveLimit, finalElapsed.roundToInt())
+        if (finalDuration > 5 && claimed.sessionStartMs > 0L) {
+            val startMs = StudyTimeEngine.parseIsoMillis(claimed.segments.firstOrNull()?.startTime)
+                .takeIf { it > 0L } ?: claimed.sessionStartMs
+            val endMs = StudyTimeEngine.parseIsoMillis(claimed.segments.lastOrNull()?.endTime)
+                .takeIf { it > 0L } ?: (startMs + finalDuration * 1000L)
 
-        if (finalDuration > 5 && timerState.sessionStartTimeMillis > 0L) {
-            val startIso = Instant.ofEpochMilli(timerState.sessionStartTimeMillis).toString()
-            val endIso = Instant.ofEpochMilli(timerState.sessionStartTimeMillis + finalDuration * 1000L).toString()
-
-            firestore.collection("sessions").add(
+            val docId = "${uid}_${claimed.sessionId}"
+            firestore.collection("sessions").document(docId).set(
                 mapOf(
                     "userId" to uid,
-                    "subjectId" to timerState.subjectId,
-                    "mode" to timerState.mode,
-                    "startTime" to startIso,
-                    "endTime" to endIso,
+                    "subjectId" to claimed.subjectId,
+                    "mode" to claimed.mode,
+                    "startTime" to Instant.ofEpochMilli(startMs).toString(),
+                    "endTime" to Instant.ofEpochMilli(endMs).toString(),
                     "duration" to finalDuration,
-                    "pauseCount" to 0,
+                    "pauseCount" to claimed.pauseCount,
                     "status" to finalStatus,
                     "focusScore" to 100,
+                    "segments" to claimed.segments.map { mapOf("startTime" to it.startTime, "endTime" to it.endTime) },
+                    "clientSessionId" to claimed.sessionId,
                 )
             ).await()
 
-            val updatedStats = computeAndSyncPeriodicStats(uid, timerState.subjectId)
-            val today = LocalDate.now().toString()
-            val yesterday = LocalDate.now().minusDays(1).toString()
-            val targetHours = userProfile?.settings?.studyTargetHours ?: 2.0
-
-            val userUpdates = mutableMapOf<String, Any>(
-                "todaySessions" to updatedStats.todaySessions,
-                "todaySeconds" to updatedStats.todaySeconds,
-                "todayStatsDate" to today,
-            )
-
-            if (updatedStats.todaySeconds >= (targetHours * 3600).toInt()) {
-                val lastUpdate = userProfile?.lastStreakUpdate
-                if (lastUpdate != today) {
-                    val newStreak = if (lastUpdate == yesterday) (userProfile?.streak ?: 0) + 1 else 1
-                    userUpdates["streak"] = newStreak
-                    userUpdates["lastStreakUpdate"] = today
-                }
-            }
-            firestore.collection("users").document(uid).update(userUpdates).await()
-
+            computeAndSyncPeriodicStats(uid, claimed.subjectId, targetHours)
             if (!activeRoomId.isNullOrBlank()) {
                 checkAndUpdateCollectiveStreak(activeRoomId)
             }
@@ -638,19 +717,20 @@ class FenrirRepository {
         awaitClose { reg.remove() }
     }
 
-    suspend fun fetchRecentMemberSessions(memberIds: List<String>): List<StudySession> {
+    suspend fun fetchRecentMemberSessions(memberIds: List<String>, lookbackDays: Int = 16): List<StudySession> {
         if (memberIds.isEmpty()) return emptyList()
+        val lookbackIso = LocalDate.now().minusDays(lookbackDays.toLong())
+            .atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
         val result = mutableListOf<StudySession>()
         for (chunk in memberIds.chunked(30)) {
             val snap = firestore.collection("sessions")
                 .whereIn("userId", chunk)
-                .orderBy("startTime", Query.Direction.DESCENDING)
-                .limit(20)
+                .whereGreaterThanOrEqualTo("startTime", lookbackIso)
                 .get()
                 .await()
             result += snap.documents.mapNotNull { it.toStudySession() }
         }
-        return result.sortedByDescending { it.startTime }.take(25)
+        return result.sortedByDescending { it.startTime }
     }
 
     fun observeRoomSessionReactions(roomId: String): Flow<List<SessionReaction>> = callbackFlow {
@@ -1049,46 +1129,68 @@ class FenrirRepository {
         selectedSubjectId: String?,
         mode: String,
     ) {
+        val nowMs = System.currentTimeMillis()
+        val keys = StudyTimeEngine.getPeriodKeys(nowMs)
         val subject = subjects.firstOrNull { it.id == selectedSubjectId }
         val timerStatus = when (timerState?.status) {
             "running" -> "running"
             "paused" -> "paused"
             else -> "stopped"
         }
-        val startedAtIso = if (timerState != null && timerState.startedAtMillis > 0L) {
-            Instant.ofEpochMilli(timerState.startedAtMillis).toString()
+        val memberStatus = when (timerStatus) {
+            "running" -> "studying"
+            "paused" -> "break"
+            else -> "idle"
+        }
+        val effectiveStartMs = when {
+            timerState == null -> 0L
+            timerState.startedAtMillis > 0L -> timerState.startedAtMillis
+            else -> timerState.clientStartedAtMs
+        }
+        val startedAtIso = if (timerStatus == "running" && effectiveStartMs > 0L) {
+            Instant.ofEpochMilli(effectiveStartMs).toString()
         } else null
 
-        val breakdown = (userProfile?.todaySubjectBreakdown ?: emptyMap())
-            .mapNotNull { (subId, secs) ->
-                val sub = subjects.firstOrNull { it.id == subId }
-                if (sub != null && secs > 0) {
-                    mapOf("id" to subId, "name" to sub.name, "color" to sub.color, "seconds" to secs)
-                } else null
-            }
-            .sortedByDescending { (it["seconds"] as Int) }
+        val todayFresh = userProfile?.todayStatsDate.isNullOrBlank() || userProfile?.todayStatsDate == keys.todayDateKey
+        val weekFresh = userProfile?.weeklyStatsKey.isNullOrBlank() || userProfile?.weeklyStatsKey == keys.weekKey
+        val monthFresh = userProfile?.monthlyStatsKey.isNullOrBlank() || userProfile?.monthlyStatsKey == keys.monthKey
+
+        val breakdown = if (todayFresh) {
+            (userProfile?.todaySubjectBreakdown ?: emptyMap())
+                .mapNotNull { (subId, secs) ->
+                    val sub = subjects.firstOrNull { it.id == subId }
+                    if (sub != null && secs > 0) {
+                        mapOf("id" to subId, "name" to sub.name, "color" to sub.color, "seconds" to secs)
+                    } else null
+                }
+                .sortedByDescending { (it["seconds"] as Int) }
+        } else emptyList()
 
         val update = mapOf(
-            "lastSeen" to Instant.now().toString(),
+            "status" to memberStatus,
+            "lastSeen" to Instant.ofEpochMilli(nowMs).toString(),
             "timerStatus" to timerStatus,
             "timerMode" to mode,
             "subjectId" to selectedSubjectId,
             "subjectName" to subject?.name,
             "subjectColor" to subject?.color,
             "startedAt" to startedAtIso,
+            "clientStartedAtMs" to (if (timerStatus == "running" && effectiveStartMs > 0L) effectiveStartMs else null),
             "accumulatedTime" to (timerState?.accumulatedTime ?: 0.0),
             "initialDuration" to (timerState?.initialDuration ?: 1500),
-            "finishedAt" to null,
-            "todaySessions" to (userProfile?.todaySessions ?: 0),
-            "todaySeconds" to (userProfile?.todaySeconds ?: 0),
-            "weeklySessions" to (userProfile?.weeklySessions ?: 0),
-            "weeklySeconds" to (userProfile?.weeklySeconds ?: 0),
-            "monthlySessions" to (userProfile?.monthlySessions ?: 0),
-            "monthlySeconds" to (userProfile?.monthlySeconds ?: 0),
+            "todaySessions" to (if (todayFresh) (userProfile?.todaySessions ?: 0) else 0),
+            "todaySeconds" to (if (todayFresh) (userProfile?.todaySeconds ?: 0) else 0),
+            "weeklySessions" to (if (weekFresh) (userProfile?.weeklySessions ?: 0) else 0),
+            "weeklySeconds" to (if (weekFresh) (userProfile?.weeklySeconds ?: 0) else 0),
+            "monthlySessions" to (if (monthFresh) (userProfile?.monthlySessions ?: 0) else 0),
+            "monthlySeconds" to (if (monthFresh) (userProfile?.monthlySeconds ?: 0) else 0),
             "allTimeSessions" to (userProfile?.allTimeSessions ?: 0),
             "allTimeSeconds" to (userProfile?.allTimeSeconds ?: 0),
-            "currentSubjectTodaySeconds" to (userProfile?.currentSubjectTodaySeconds ?: 0),
+            "currentSubjectTodaySeconds" to (if (todayFresh) (userProfile?.currentSubjectTodaySeconds ?: 0) else 0),
             "todaySubjectBreakdown" to breakdown,
+            "todayStatsDate" to keys.todayDateKey,
+            "weeklyStatsKey" to keys.weekKey,
+            "monthlyStatsKey" to keys.monthKey,
         )
 
         runCatching {
@@ -1106,26 +1208,35 @@ class FenrirRepository {
         }
     }
 
+    suspend fun clearTimerFinished(roomId: String, uid: String) {
+        runCatching {
+            firestore.collection("rooms").document(roomId).collection("members").document(uid)
+                .update("finishedAt", null)
+                .await()
+        }
+    }
+
     suspend fun checkAndUpdateCollectiveStreak(roomId: String) {
         runCatching {
             val today = LocalDate.now()
             val todayStr = today.toString()
             val yesterdayStr = today.minusDays(1).toString()
-            val startOfTodayIso = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
+            val lookbackIso = today.minusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
 
             val roomSnap = firestore.collection("rooms").document(roomId).get().await()
             val room = roomSnap.toStudyRoom() ?: return
             if (room.memberIds.isEmpty()) return
 
+            val nowMs = System.currentTimeMillis()
             var hasStudyToday = false
             for (chunk in room.memberIds.chunked(30)) {
                 val sessSnap = firestore.collection("sessions")
                     .whereIn("userId", chunk)
-                    .whereGreaterThanOrEqualTo("startTime", startOfTodayIso)
-                    .limit(1)
+                    .whereGreaterThanOrEqualTo("startTime", lookbackIso)
                     .get()
                     .await()
-                if (!sessSnap.isEmpty) {
+                val sessions = sessSnap.documents.mapNotNull { it.toStudySession() }
+                if (StudyTimeEngine.computePeriodicStats(sessions, null, nowMs).todaySeconds > 0) {
                     hasStudyToday = true
                     break
                 }

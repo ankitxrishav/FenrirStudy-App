@@ -19,3 +19,4 @@ keystore.properties
 *.keystore
 *.jks
 app/google-services.json
+/release/

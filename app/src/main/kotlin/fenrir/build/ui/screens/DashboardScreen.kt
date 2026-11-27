@@ -50,6 +50,7 @@ import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitLog
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.UserProfile
 import fenrir.build.data.model.calculateUserLevel
@@ -89,9 +90,12 @@ fun DashboardScreen(
     var tabIdx by remember { mutableIntStateOf(0) }
 
     val firstName = userProfile?.displayName?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
-    val allTimeSeconds = sessions.sumOf { it.duration }
-    val level = calculateUserLevel(allTimeSeconds, sessions.size)
-    val streak = userProfile?.streak ?: 0
+    val targetHours = userProfile?.settings?.studyTargetHours ?: 2.0
+    val overviewStats = remember(sessions, subjects, targetHours) {
+        StudyTimeEngine.computeStudyStatistics(sessions, subjects, targetHours)
+    }
+    val level = calculateUserLevel(overviewStats.timeAllTime, overviewStats.totalSessions)
+    val streak = overviewStats.currentStreak
 
     Column(
         modifier = Modifier
@@ -161,6 +165,7 @@ fun DashboardScreen(
 
         if (tabIdx == 0) {
             OverviewStatsContent(
+                stats = overviewStats,
                 sessions = sessions,
                 subjects = subjects,
                 onOpenSubjects = onOpenSubjects,
@@ -174,6 +179,7 @@ fun DashboardScreen(
 
 @Composable
 private fun OverviewStatsContent(
+    stats: fenrir.build.data.model.StudyStatistics,
     sessions: List<StudySession>,
     subjects: List<Subject>,
     onOpenSubjects: () -> Unit,
@@ -182,72 +188,6 @@ private fun OverviewStatsContent(
     val palette = FenrirTheme.palette
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
-
-    val stats = remember(sessions, subjects) {
-        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-        val last7Start = today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
-        val prev7Start = today.minusDays(13).atStartOfDay(zone).toInstant().toEpochMilli()
-        val last30Start = today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
-
-        var timeToday = 0
-        var timeWeek = 0
-        var timePrevWeek = 0
-        var timeMonth = 0
-        val weekActiveDays = mutableSetOf<LocalDate>()
-        val monthActiveDays = mutableSetOf<LocalDate>()
-        val hourBuckets = IntArray(24)
-
-        val dayBars = (6 downTo 0).map { offset ->
-            today.minusDays(offset.toLong()) to 0
-        }.toMutableList()
-
-        sessions.forEach { s ->
-            val ms = runCatching { Instant.parse(s.startTime).toEpochMilli() }.getOrDefault(0L)
-            if (ms <= 0L) return@forEach
-            val zdt = Instant.ofEpochMilli(ms).atZone(zone)
-            val d = zdt.toLocalDate()
-            hourBuckets[zdt.hour] += s.duration
-
-            if (ms >= todayStart) timeToday += s.duration
-            if (ms >= last7Start) {
-                timeWeek += s.duration
-                weekActiveDays.add(d)
-            } else if (ms >= prev7Start) {
-                timePrevWeek += s.duration
-            }
-            if (ms >= last30Start) {
-                timeMonth += s.duration
-                monthActiveDays.add(d)
-            }
-            val barIdx = dayBars.indexOfFirst { it.first == d }
-            if (barIdx >= 0) {
-                dayBars[barIdx] = dayBars[barIdx].first to (dayBars[barIdx].second + s.duration)
-            }
-        }
-
-        val momentumPct = if (timePrevWeek > 0) {
-            ((timeWeek - timePrevWeek).toDouble() / timePrevWeek.toDouble()) * 100.0
-        } else 0.0
-        val avgWeekDay = if (weekActiveDays.isNotEmpty()) timeWeek / weekActiveDays.size else 0
-        val avgMonthDay = if (monthActiveDays.isNotEmpty()) timeMonth / monthActiveDays.size else 0
-        val avgSession = if (sessions.isNotEmpty()) sessions.sumOf { it.duration } / sessions.size else 0
-        val longest = sessions.maxOfOrNull { it.duration } ?: 0
-        val peakHour = hourBuckets.indices.maxByOrNull { hourBuckets[it] } ?: 9
-
-        OverviewComputed(
-            timeToday = timeToday,
-            timeWeek = timeWeek,
-            momentumPct = momentumPct,
-            avgWeekDay = avgWeekDay,
-            avgMonthDay = avgMonthDay,
-            avgSession = avgSession,
-            longest = longest,
-            peakHour = peakHour,
-            hourBuckets = hourBuckets,
-            dayBars = dayBars,
-        )
-    }
-
     val dayFmt = remember { DateTimeFormatter.ofPattern("EEE") }
 
     EditorialCard(containerColor = palette.surface) {
@@ -263,18 +203,22 @@ private fun OverviewStatsContent(
                     color = palette.ink,
                 )
                 EditorialPill(
-                    text = "${if (stats.momentumPct >= 0) "+" else "-"}${abs(stats.momentumPct.roundToInt())}% vs last wk",
+                    text = "${if (stats.dailyComparisonPct >= 0) "+" else "-"}${abs(stats.dailyComparisonPct.roundToInt())}% vs yest (${formatDurationShort(stats.timeYesterday)})",
                     containerColor = palette.highlight,
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MiniMetric("Daily Goal", "${stats.goalProgressPct.roundToInt()}%", Modifier.weight(1f))
+                MiniMetric("Best Streak", "${stats.bestStreak}d", Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 MiniMetric("7d Active Avg", formatDurationShort(stats.avgWeekDay), Modifier.weight(1f))
                 MiniMetric("30d Active Avg", formatDurationShort(stats.avgMonthDay), Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                MiniMetric("Avg Block", formatDurationShort(stats.avgSession), Modifier.weight(1f))
-                MiniMetric("Longest", formatDurationShort(stats.longest), Modifier.weight(1f))
+                MiniMetric("Longest Focus", formatDurationShort(stats.longestSession), Modifier.weight(1f))
+                MiniMetric("All-Time", formatDurationShort(stats.timeAllTime), Modifier.weight(1f))
             }
         }
     }
@@ -286,7 +230,7 @@ private fun OverviewStatsContent(
                     Text("Last 7 Days", style = MaterialTheme.typography.titleLarge, color = palette.ink)
                     Text("Today highlighted in clay", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
                 }
-                EditorialPill(text = formatDurationShort(stats.timeWeek))
+                EditorialPill(text = formatDurationShort(stats.timeThisWeek))
             }
 
             val maxDaySec = max(60, stats.dayBars.maxOfOrNull { it.second } ?: 60)
@@ -338,27 +282,24 @@ private fun OverviewStatsContent(
                 Text("Subject Balance", style = MaterialTheme.typography.titleLarge, color = palette.ink)
                 TextButton(onClick = onOpenSubjects) { Text("Manage") }
             }
-            val activeSubs = subjects.filter { !it.archived }
-            val subTotals = activeSubs.map { sub ->
-                val sec = sessions.filter { it.subjectId == sub.id }.sumOf { it.duration }
-                Triple(sub, sec, sessions.count { it.subjectId == sub.id })
-            }.sortedByDescending { it.second }
+            val subTotals = stats.subjectTotals
 
-            val maxSub = max(1, subTotals.maxOfOrNull { it.second } ?: 1)
+            val maxSub = max(1, subTotals.maxOfOrNull { it.totalSeconds } ?: 1)
             if (subTotals.isEmpty()) {
                 Text("Add subjects to track subject time.", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
             } else {
-                subTotals.forEach { (sub, sec, count) ->
+                subTotals.forEach { item ->
+                    val sub = item.subject
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(parseHexColor(sub.color)))
-                                Text("${sub.name} ($count)", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                                Text("${sub.name} (${item.sessionCount})", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
                             }
-                            Text(formatDurationShort(sec), style = TabularMonoStyle.copy(fontSize = 13.sp), color = palette.ink)
+                            Text(formatDurationShort(item.totalSeconds), style = TabularMonoStyle.copy(fontSize = 13.sp), color = palette.ink)
                         }
                         EditorialProgressBar(
-                            progress = sec.toFloat() / maxSub.toFloat(),
+                            progress = item.totalSeconds.toFloat() / maxSub.toFloat(),
                             fillColor = parseHexColor(sub.color),
                             height = 8.dp,
                         )
@@ -366,12 +307,7 @@ private fun OverviewStatsContent(
                 }
             }
 
-            val neglected = activeSubs.filter { sub ->
-                val latest = sessions.filter { it.subjectId == sub.id }.maxOfOrNull {
-                    runCatching { Instant.parse(it.startTime).toEpochMilli() }.getOrDefault(0L)
-                } ?: 0L
-                latest < System.currentTimeMillis() - 3L * 86400_000L
-            }
+            val neglected = stats.neglectedSubjectNames
             if (neglected.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -385,7 +321,7 @@ private fun OverviewStatsContent(
                     ) {
                         Icon(Icons.Outlined.WarningAmber, null, tint = palette.ink, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Needs attention: ${neglected.joinToString(", ") { it.name }}",
+                            text = "Needs attention: ${neglected.joinToString(", ")}",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.ink,
                         )
@@ -535,16 +471,3 @@ private fun MiniMetric(label: String, value: String, modifier: Modifier = Modifi
         }
     }
 }
-
-private data class OverviewComputed(
-    val timeToday: Int,
-    val timeWeek: Int,
-    val momentumPct: Double,
-    val avgWeekDay: Int,
-    val avgMonthDay: Int,
-    val avgSession: Int,
-    val longest: Int,
-    val peakHour: Int,
-    val hourBuckets: IntArray,
-    val dayBars: List<Pair<LocalDate, Int>>,
-)

@@ -14,6 +14,7 @@ import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.SharedFocus
 import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.SubjectBreakdownItem
@@ -74,6 +75,9 @@ internal fun DocumentSnapshot.toUserProfile(): UserProfile? {
         allTimeSessions = get("allTimeSessions").asInt(0),
         currentSubjectTodaySeconds = get("currentSubjectTodaySeconds").asInt(0),
         todaySubjectBreakdown = breakdownRaw.mapValues { it.value.asInt(0) },
+        todayStatsDate = getString("todayStatsDate") ?: "",
+        weeklyStatsKey = getString("weeklyStatsKey") ?: "",
+        monthlyStatsKey = getString("monthlyStatsKey") ?: "",
         settings = UserSettings(
             pomodoroDuration = settingsMap["pomodoroDuration"].asInt(25),
             shortBreakDuration = settingsMap["shortBreakDuration"].asInt(5),
@@ -122,6 +126,17 @@ internal fun DocumentSnapshot.toSubject(): Subject? {
     )
 }
 
+@Suppress("UNCHECKED_CAST")
+private fun Any?.asSegmentList(): List<StudySegment> {
+    val raw = this as? List<*> ?: return emptyList()
+    return raw.mapNotNull { entry ->
+        val map = entry as? Map<String, Any?> ?: return@mapNotNull null
+        val start = map["startTime"].asIsoString()
+        val end = map["endTime"].asIsoString()
+        if (start.isNotBlank() && end.isNotBlank()) StudySegment(start, end) else null
+    }
+}
+
 internal fun DocumentSnapshot.toStudySession(): StudySession? {
     if (!exists()) return null
     return StudySession(
@@ -135,6 +150,8 @@ internal fun DocumentSnapshot.toStudySession(): StudySession? {
         pauseCount = get("pauseCount").asInt(0),
         status = getString("status") ?: "stopped",
         focusScore = get("focusScore").asInt(100),
+        segments = get("segments").asSegmentList(),
+        clientSessionId = getString("clientSessionId"),
     )
 }
 
@@ -149,6 +166,11 @@ internal fun DocumentSnapshot.toTimerState(): TimerState? {
         sessionStartTimeMillis = get("sessionStartTime").asLongMillis(),
         initialDuration = get("initialDuration").asInt(1500),
         accumulatedTime = get("accumulatedTime").asDouble(0.0),
+        activeSessionId = getString("activeSessionId"),
+        pauseCount = get("pauseCount").asInt(0),
+        currentSegmentStartMillis = get("currentSegmentStart").asLongMillis(),
+        clientStartedAtMs = get("clientStartedAtMs").asLongMillis(),
+        completedSegments = get("completedSegments").asSegmentList(),
     )
 }
 
@@ -245,7 +267,8 @@ internal fun DocumentSnapshot.toRoomMember(): RoomMember? {
         subjectId = getString("subjectId"),
         subjectName = getString("subjectName"),
         subjectColor = getString("subjectColor"),
-        startedAt = getString("startedAt"),
+        startedAt = get("startedAt") as? String,
+        clientStartedAtMs = get("clientStartedAtMs").asLongMillis(),
         accumulatedTime = get("accumulatedTime").asDouble(0.0),
         initialDuration = get("initialDuration").asInt(1500),
         finishedAt = getString("finishedAt"),
@@ -259,6 +282,9 @@ internal fun DocumentSnapshot.toRoomMember(): RoomMember? {
         allTimeSeconds = get("allTimeSeconds").asInt(0),
         currentSubjectTodaySeconds = get("currentSubjectTodaySeconds").asInt(0),
         todaySubjectBreakdown = breakdown,
+        todayStatsDate = getString("todayStatsDate") ?: "",
+        weeklyStatsKey = getString("weeklyStatsKey") ?: "",
+        monthlyStatsKey = getString("monthlyStatsKey") ?: "",
     )
 }
 

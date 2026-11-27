@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +75,7 @@ import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.TimerState
@@ -807,8 +809,17 @@ private fun RoomFocusOverviewTab(
         }
 
         MonoLabel(text = "Room Peers (${members.size})")
+        var peerTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        val hasRunningPeer = members.any { it.timerStatus == "running" }
+        LaunchedEffect(hasRunningPeer) {
+            peerTickMs = System.currentTimeMillis()
+            while (hasRunningPeer) {
+                delay(1000L)
+                peerTickMs = System.currentTimeMillis()
+            }
+        }
         members.forEach { member ->
-            MemberLiveRowCard(member = member, onClick = { onSelectPeer(member) })
+            MemberLiveRowCard(member = member, nowMs = peerTickMs, onClick = { onSelectPeer(member) })
         }
 
         RoomChatTab(
@@ -935,25 +946,30 @@ private fun RoomFocusOverviewTab(
 @Composable
 private fun MemberLiveRowCard(
     member: RoomMember,
+    nowMs: Long,
     onClick: () -> Unit,
 ) {
     val palette = FenrirTheme.palette
     val running = member.timerStatus == "running"
     val paused = member.timerStatus == "paused"
+    val effStatus = StudyTimeEngine.getEffectiveMemberStatus(member, nowMs)
+    val todaySec = StudyTimeEngine.getEffectiveMemberTodaySeconds(member, nowMs)
 
-    val liveSec = remember(member.timerStatus, member.startedAt, member.accumulatedTime, member.initialDuration) {
-        val elapsed = if (running && !member.startedAt.isNullOrBlank()) {
-            val ms = runCatching { Instant.parse(member.startedAt).toEpochMilli() }.getOrDefault(0L)
-            val delta = if (ms > 0L) ((System.currentTimeMillis() - ms) / 1000.0).coerceAtLeast(0.0) else 0.0
-            member.accumulatedTime + delta
-        } else {
-            member.accumulatedTime
-        }
-        if (member.timerMode == "pomodoro" && member.initialDuration > 0) {
-            (member.initialDuration - elapsed).toInt().coerceAtLeast(0)
-        } else {
-            elapsed.toInt().coerceAtLeast(0)
-        }
+    val startMs = when {
+        !member.startedAt.isNullOrBlank() -> StudyTimeEngine.parseIsoMillis(member.startedAt)
+        else -> member.clientStartedAtMs
+    }.let { if (it > 0L) it else member.clientStartedAtMs }
+
+    val elapsed = if (running && startMs > 0L) {
+        val delta = ((nowMs - startMs) / 1000.0).coerceAtLeast(0.0)
+        member.accumulatedTime + delta
+    } else {
+        member.accumulatedTime
+    }
+    val liveSec = if (member.timerMode == "pomodoro" && member.initialDuration > 0) {
+        (member.initialDuration - elapsed).toInt().coerceAtLeast(0)
+    } else {
+        elapsed.toInt().coerceAtLeast(0)
     }
 
     EditorialCard(
@@ -967,7 +983,11 @@ private fun MemberLiveRowCard(
         ) {
             Surface(
                 shape = CircleShape,
-                color = if (running) palette.accent else palette.surfaceMuted,
+                color = when (effStatus) {
+                    "studying" -> palette.accent
+                    "break" -> palette.highlight
+                    else -> palette.surfaceMuted
+                },
                 border = BorderStroke(1.dp, palette.line),
                 modifier = Modifier.size(40.dp),
             ) {
@@ -989,10 +1009,11 @@ private fun MemberLiveRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = when {
-                        running -> "${member.subjectName ?: "Studying"} · Live"
-                        paused -> "${member.subjectName ?: "Paused"} · Paused"
-                        else -> "Today: ${formatDurationShort(member.todaySeconds)}"
+                    text = when (effStatus) {
+                        "studying" -> "${member.subjectName ?: "Studying"} · Live · Today ${formatDurationShort(todaySec)}"
+                        "break" -> "${member.subjectName ?: "Paused"} · Paused · Today ${formatDurationShort(todaySec)}"
+                        "offline" -> "Offline · Today ${formatDurationShort(todaySec)}"
+                        else -> "Idle · Today ${formatDurationShort(todaySec)}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.inkMuted,
@@ -1109,6 +1130,10 @@ private fun RoomSettingsModal(
 @Composable
 private fun PeerProfileModal(member: RoomMember, onDismiss: () -> Unit) {
     val palette = FenrirTheme.palette
+    val nowMs = System.currentTimeMillis()
+    val keys = remember(nowMs) { StudyTimeEngine.getPeriodKeys(nowMs) }
+    val todaySec = StudyTimeEngine.getEffectiveMemberPeriodStats(member, "today", nowMs).first
+    val weekSec = StudyTimeEngine.getEffectiveMemberPeriodStats(member, "weekly", nowMs).first
     val level = calculateUserLevel(member.allTimeSeconds, member.allTimeSessions)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1125,11 +1150,12 @@ private fun PeerProfileModal(member: RoomMember, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    StatMiniBox("Today", formatDurationShort(member.todaySeconds), Modifier.weight(1f))
-                    StatMiniBox("Week", formatDurationShort(member.weeklySeconds), Modifier.weight(1f))
+                    StatMiniBox("Today", formatDurationShort(todaySec), Modifier.weight(1f))
+                    StatMiniBox("Week", formatDurationShort(weekSec), Modifier.weight(1f))
                     StatMiniBox("All-Time", formatDurationShort(member.allTimeSeconds), Modifier.weight(1f))
                 }
-                if (member.todaySubjectBreakdown.isNotEmpty()) {
+                val freshBreakdown = member.todayStatsDate.isBlank() || member.todayStatsDate == keys.todayDateKey
+                if (freshBreakdown && member.todaySubjectBreakdown.isNotEmpty()) {
                     MonoLabel(text = "Today's Subjects")
                     member.todaySubjectBreakdown.forEach { b ->
                         Row(

@@ -24,6 +24,7 @@ import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudySession
+import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.TimerState
@@ -47,7 +48,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.max
+import kotlin.math.min
 
 enum class TopTab(val route: String, val label: String) {
     ROOM("room", "Room"),
@@ -208,7 +211,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastSyncedUid = user.uid
                         runCatching { repo.syncUserOnSignIn(user) }
                         periodicStatsCache = runCatching {
-                            repo.computeAndSyncPeriodicStats(user.uid, _selectedSubjectId.value)
+                            repo.computeAndSyncPeriodicStats(
+                                user.uid,
+                                _selectedSubjectId.value,
+                                userProfile.value?.settings?.studyTargetHours ?: 2.0,
+                            )
                         }.getOrDefault(FenrirRepository.PeriodicStats())
                         runCatching {
                             FirebaseMessaging.getInstance().token.addOnSuccessListener { tok ->
@@ -334,20 +341,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 1-second Personal Timer + Shared Focus Clock loop
         viewModelScope.launch {
             while (isActive) {
+                val nowMs = System.currentTimeMillis()
                 val ts = timerState.value
                 val mode = ts?.mode ?: _selectedMode.value
                 val durMin = _selectedDurationMin.value
                 val computedPersonal = when (ts?.status) {
                     "running" -> {
-                        val elapsedSinceStart = if (ts.startedAtMillis > 0L) {
-                            max(0.0, (System.currentTimeMillis() - ts.startedAtMillis) / 1000.0)
+                        val startedMs = if (ts.startedAtMillis > 0L) ts.startedAtMillis else ts.clientStartedAtMs
+                        val elapsedSinceStart = if (startedMs > 0L) {
+                            max(0.0, (nowMs - startedMs) / 1000.0)
                         } else 0.0
                         val totalElapsed = ts.accumulatedTime + elapsedSinceStart
+
+                        val todayDelta = StudyTimeEngine.computeRunningTimerTodaySeconds(ts, nowMs)
                         val remainingSubject = max(0, 21600 - periodicStatsCache.currentSubjectTodaySeconds)
                         val remainingDaily = max(0, 79200 - periodicStatsCache.todaySeconds)
-                        val limit = minOf(remainingSubject, remainingDaily).toDouble()
+                        val todayLimit = min(remainingSubject, remainingDaily)
 
-                        if (totalElapsed >= limit && limit > 0) {
+                        if (todayDelta >= todayLimit && todayLimit > 0 && !isStoppingTimer) {
                             stopAndSaveTimer("completed")
                         }
                         if (mode == "pomodoro") {
@@ -387,7 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         "running" -> {
                             val startMs = runCatching { Instant.parse(sf.startedAt).toEpochMilli() }.getOrDefault(0L)
-                            val sinceStart = if (startMs > 0L) max(0.0, (System.currentTimeMillis() - startMs) / 1000.0) else 0.0
+                            val sinceStart = if (startMs > 0L) max(0.0, (nowMs - startMs) / 1000.0) else 0.0
                             val rem = max(0.0, totalDur - (sf.pausedElapsed + sinceStart))
                             _sharedFocusSeconds.value = rem.toInt()
                             if (rem <= 0.0 && authUser.value?.uid == room.ownerId) {
@@ -404,12 +415,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Real-time room peer presence loop
+        // Event-driven room peer presence sync (instant on state changes + 25s heartbeat)
+        viewModelScope.launch {
+            combine(authUser, activeRoom, timerState, userProfile, subjects) { u, room, ts, prof, subs ->
+                Tuple5(u, room, ts, prof, subs)
+            }.collect { (u, room, ts, prof, subs) ->
+                if (u != null && room != null) {
+                    runCatching {
+                        repo.syncRoomPresence(
+                            roomId = room.id,
+                            uid = u.uid,
+                            timerState = ts,
+                            subjects = subs,
+                            userProfile = prof,
+                            selectedSubjectId = ts?.subjectId?.takeIf { it.isNotBlank() } ?: _selectedSubjectId.value,
+                            mode = ts?.mode ?: _selectedMode.value,
+                        )
+                    }
+                }
+            }
+        }
+
         presenceJob = viewModelScope.launch {
             while (isActive) {
+                delay(25_000L)
                 val u = authUser.value
                 val room = activeRoom.value
                 if (u != null && room != null) {
+                    runCatching {
+                        repo.syncRoomPresence(
+                            roomId = room.id,
+                            uid = u.uid,
+                            timerState = timerState.value,
+                            subjects = subjects.value,
+                            userProfile = userProfile.value,
+                            selectedSubjectId = timerState.value?.subjectId?.takeIf { it.isNotBlank() } ?: _selectedSubjectId.value,
+                            mode = timerState.value?.mode ?: _selectedMode.value,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Automatic local midnight rollover watcher
+        viewModelScope.launch {
+            while (isActive) {
+                val zone = ZoneId.systemDefault()
+                val nowMs = System.currentTimeMillis()
+                val nextMidnightMs = LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                delay(max(1000L, nextMidnightMs - nowMs + 1200L))
+                val u = authUser.value ?: continue
+                periodicStatsCache = runCatching {
+                    repo.computeAndSyncPeriodicStats(
+                        u.uid,
+                        _selectedSubjectId.value,
+                        userProfile.value?.settings?.studyTargetHours ?: 2.0,
+                    )
+                }.getOrDefault(periodicStatsCache)
+                val room = activeRoom.value
+                if (room != null) {
                     runCatching {
                         repo.syncRoomPresence(
                             roomId = room.id,
@@ -422,7 +486,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                delay(2500L)
             }
         }
     }
@@ -634,6 +697,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     activeRoom.value?.id?.let { rid ->
                         repo.broadcastTimerFinished(rid, uid)
+                        delay(4000L)
+                        repo.clearTimerFinished(rid, uid)
                     }
                 }
             } catch (e: Exception) {
@@ -724,8 +789,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveDailyTargetHours(hours: Double) {
         val uid = authUser.value?.uid ?: return
         viewModelScope.launch {
-            runCatching { repo.updateStudyTarget(uid, hours) }
-                .onSuccess { _statusBanner.value = "Daily study goal updated to ${hours}h" }
+            runCatching {
+                repo.updateStudyTarget(uid, hours)
+                periodicStatsCache = repo.computeAndSyncPeriodicStats(uid, _selectedSubjectId.value, hours)
+            }.onSuccess { _statusBanner.value = "Daily study goal updated to ${hours}h" }
         }
     }
 

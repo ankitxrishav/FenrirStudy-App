@@ -70,6 +70,11 @@ data class UserSettings(
     val startPage: String = "rooms",
 )
 
+data class StudySegment(
+    val startTime: String = "",
+    val endTime: String = "",
+)
+
 data class UserProfile(
     val uid: String = "",
     val displayName: String = "",
@@ -87,6 +92,9 @@ data class UserProfile(
     val allTimeSessions: Int = 0,
     val currentSubjectTodaySeconds: Int = 0,
     val todaySubjectBreakdown: Map<String, Int> = emptyMap(),
+    val todayStatsDate: String = "",
+    val weeklyStatsKey: String = "",
+    val monthlyStatsKey: String = "",
     val settings: UserSettings = UserSettings(),
 )
 
@@ -110,6 +118,8 @@ data class StudySession(
     val pauseCount: Int = 0,
     val status: String = "stopped",
     val focusScore: Int = 100,
+    val segments: List<StudySegment> = emptyList(),
+    val clientSessionId: String? = null,
 )
 
 data class TimerState(
@@ -121,6 +131,11 @@ data class TimerState(
     val sessionStartTimeMillis: Long = 0L,
     val initialDuration: Int = 1500,
     val accumulatedTime: Double = 0.0,
+    val activeSessionId: String? = null,
+    val pauseCount: Int = 0,
+    val currentSegmentStartMillis: Long = 0L,
+    val clientStartedAtMs: Long = 0L,
+    val completedSegments: List<StudySegment> = emptyList(),
 )
 
 data class Habit(
@@ -196,6 +211,7 @@ data class RoomMember(
     val subjectName: String? = null,
     val subjectColor: String? = null,
     val startedAt: String? = null,
+    val clientStartedAtMs: Long = 0L,
     val accumulatedTime: Double = 0.0,
     val initialDuration: Int = 1500,
     val finishedAt: String? = null,
@@ -209,6 +225,9 @@ data class RoomMember(
     val allTimeSeconds: Int = 0,
     val currentSubjectTodaySeconds: Int = 0,
     val todaySubjectBreakdown: List<SubjectBreakdownItem> = emptyList(),
+    val todayStatsDate: String = "",
+    val weeklyStatsKey: String = "",
+    val monthlyStatsKey: String = "",
 )
 
 data class ReplyQuote(
