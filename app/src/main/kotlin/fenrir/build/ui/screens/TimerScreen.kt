@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import fenrir.build.data.model.SUBJECT_COLORS
 import fenrir.build.data.model.StudyRoom
 import fenrir.build.data.model.StudyTimeEngine
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.TimerFaceStyle
 import fenrir.build.data.model.TimerState
@@ -114,6 +115,7 @@ fun TimerScreen(
     onSelectAmbient: (AmbientSoundPreset) -> Unit = {},
     onSetAmbientVolume: (Float) -> Unit = {},
     onToggleTodo: (String) -> Unit = {},
+    studyTodos: List<StudyTodo>? = null,
     onOpenRoutineTodos: () -> Unit = {},
     onOpenGoalsDday: () -> Unit = {},
 ) {
@@ -569,8 +571,9 @@ fun TimerScreen(
         }
 
         val todayKey = remember { LocalDate.now().toString() }
-        val todayTodos = remember(userProfile?.studyTodos, todayKey) {
-            (userProfile?.studyTodos ?: emptyList()).filter { it.dateKey == todayKey }
+        val resolvedTodos = studyTodos ?: userProfile?.studyTodos ?: emptyList()
+        val todayTodos = remember(resolvedTodos, todayKey) {
+            resolvedTodos.filter { it.dateKey == todayKey }
         }
         val subjectMap = remember(subjects) { subjects.associateBy { it.id } }
         EditorialCard(

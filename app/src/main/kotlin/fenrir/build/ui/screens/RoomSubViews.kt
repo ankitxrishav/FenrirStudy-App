@@ -3,6 +3,7 @@ package fenrir.build.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +20,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -86,17 +90,28 @@ private val FEED_REACTIONS = listOf("🔥", "✅", "📚", "💪", "⚡")
 fun RoomChatTab(
     room: StudyRoom,
     currentUid: String,
+    members: List<RoomMember>,
     messages: List<RoomMessage>,
-    onSend: (String, ReplyQuote?) -> Unit,
+    chatThemeId: String = room.chatTheme,
+    onSelectChatTheme: (String) -> Unit = {},
+    onSend: (String, ReplyQuote?, List<String>, Boolean) -> Unit,
     onReact: (RoomMessage, String) -> Unit,
 ) {
     val palette = FenrirTheme.palette
-    val theme = ROOM_CHAT_THEMES.firstOrNull { it.id == room.chatTheme } ?: ROOM_CHAT_THEMES.first()
+    val theme = ROOM_CHAT_THEMES.firstOrNull { it.id == chatThemeId } ?: ROOM_CHAT_THEMES.first()
+    val ownBg = theme.resolvedOwnBg(palette.isDark)
+    val ownText = theme.resolvedOwnText(palette.isDark)
+    val tintBg = theme.resolvedTintBg(palette.isDark)
+
     var inputText by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var activeMsgId by remember { mutableStateOf<String?>(null) }
     var showAllMessages by remember { mutableStateOf(false) }
+    var showPalettePicker by remember { mutableStateOf(false) }
+    var forcePing by remember { mutableStateOf(false) }
+    var selectedMentionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val peers = remember(members, currentUid) { members.filter { it.userId != currentUid } }
     val visibleMessages = remember(messages, showAllMessages) {
         if (showAllMessages) messages.takeLast(50) else messages.takeLast(8)
     }
@@ -105,7 +120,7 @@ fun RoomChatTab(
         containerColor = palette.surface,
         contentPadding = PaddingValues(0.dp),
     ) {
-        Column(modifier = Modifier.background(theme.tintBg)) {
+        Column(modifier = Modifier.background(tintBg)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -114,11 +129,31 @@ fun RoomChatTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Room Chat · # ${room.name}", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                Text(
+                    text = "Room Chat · # ${room.name}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                    modifier = Modifier.weight(1f),
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Surface(
+                        onClick = { showPalettePicker = !showPalettePicker },
+                        shape = CircleShape,
+                        color = if (showPalettePicker) palette.highlight else palette.surface,
+                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Box(Modifier.size(9.dp).clip(CircleShape).background(ownBg))
+                            Icon(Icons.Outlined.Palette, "Chat palette", tint = palette.ink, modifier = Modifier.size(13.dp))
+                        }
+                    }
                     if (messages.size > 8) {
                         Surface(
                             onClick = { showAllMessages = !showAllMessages },
@@ -135,6 +170,41 @@ fun RoomChatTab(
                         }
                     }
                     EditorialPill(text = "LIVE", containerColor = palette.highlight)
+                }
+            }
+
+            if (showPalettePicker) {
+                HairlineDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surfaceSoft)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ROOM_CHAT_THEMES.forEach { option ->
+                        val active = theme.id == option.id
+                        val swatch = option.resolvedOwnBg(palette.isDark)
+                        Surface(
+                            onClick = {
+                                onSelectChatTheme(option.id)
+                                showPalettePicker = false
+                            },
+                            shape = CircleShape,
+                            color = if (active) palette.highlight else palette.surface,
+                            border = BorderStroke(1.dp, if (active) palette.line else palette.lineSubtle),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            ) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(swatch))
+                                Text(option.label, style = MaterialTheme.typography.labelSmall, color = palette.ink)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -173,6 +243,7 @@ fun RoomChatTab(
                         }
                     } else {
                         val isOwn = msg.userId == currentUid
+                        val isPinged = msg.forcePing || currentUid in msg.mentions
                         val timeStr = runCatching {
                             Instant.parse(msg.createdAt).atZone(ZoneId.systemDefault()).format(timeFmt)
                         }.getOrDefault("")
@@ -191,6 +262,21 @@ fun RoomChatTab(
                                     color = palette.ink,
                                     fontWeight = FontWeight.SemiBold,
                                 )
+                                if (isPinged) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = palette.highlight,
+                                        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.5f)),
+                                    ) {
+                                        Text(
+                                            text = "PING",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = palette.ink,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
                                 Text(timeStr, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
                             }
 
@@ -213,8 +299,18 @@ fun RoomChatTab(
                             Surface(
                                 onClick = { activeMsgId = if (activeMsgId == msg.id) null else msg.id },
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (isOwn) theme.ownBubbleBg else palette.surfaceSoft,
-                                border = BorderStroke(1.dp, if (isOwn) palette.line else palette.line.copy(alpha = 0.35f)),
+                                color = when {
+                                    isOwn -> ownBg
+                                    isPinged -> palette.highlight
+                                    else -> palette.surfaceSoft
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isOwn || isPinged -> palette.line
+                                        else -> palette.line.copy(alpha = 0.35f)
+                                    },
+                                ),
                                 modifier = Modifier.padding(top = 3.dp).heightIn(min = 36.dp),
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
@@ -232,14 +328,14 @@ fun RoomChatTab(
                                         Text(
                                             text = "Photo deleted",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (isOwn) theme.ownBubbleText else palette.inkMuted,
+                                            color = if (isOwn) ownText else palette.inkMuted,
                                         )
                                     }
                                     if (msg.text.isNotBlank()) {
                                         Text(
                                             text = msg.text,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isOwn) theme.ownBubbleText else palette.ink,
+                                            color = if (isOwn) ownText else palette.ink,
                                         )
                                     }
                                 }
@@ -344,6 +440,90 @@ fun RoomChatTab(
                 }
 
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = { forcePing = !forcePing },
+                        shape = CircleShape,
+                        color = if (forcePing) palette.highlight else palette.surface,
+                        border = BorderStroke(1.dp, if (forcePing) palette.line else palette.line.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.NotificationsActive,
+                                contentDescription = "Force ping",
+                                tint = palette.ink,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (forcePing) "Force Ping ON" else "Force Ping",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.ink,
+                                fontWeight = if (forcePing) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+
+                    if (peers.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                selectedMentionIds = peers.map { it.userId }.toSet()
+                                forcePing = true
+                                if (!inputText.contains("@everyone", ignoreCase = true)) {
+                                    inputText = if (inputText.isBlank()) "@everyone " else "$inputText @everyone "
+                                }
+                            },
+                            shape = CircleShape,
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.line.copy(alpha = 0.3f)),
+                        ) {
+                            Text(
+                                text = "@everyone",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
+                    peers.forEach { peer ->
+                        val firstName = peer.displayName.trim().substringBefore(" ").ifBlank { "Member" }
+                        val picked = peer.userId in selectedMentionIds
+                        Surface(
+                            onClick = {
+                                if (picked) {
+                                    selectedMentionIds = selectedMentionIds - peer.userId
+                                } else {
+                                    selectedMentionIds = selectedMentionIds + peer.userId
+                                    val tag = "@$firstName"
+                                    if (!inputText.contains(tag, ignoreCase = true)) {
+                                        inputText = if (inputText.isBlank()) "$tag " else "$inputText $tag "
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (picked) palette.accentSoft else palette.surface,
+                            border = BorderStroke(1.dp, if (picked) palette.line else palette.line.copy(alpha = 0.3f)),
+                        ) {
+                            Text(
+                                text = "@$firstName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.ink,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -351,7 +531,7 @@ fun RoomChatTab(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = { Text("Write a message...") },
+                        placeholder = { Text(if (forcePing) "Urgent ping message..." else "Write a message or @ping...") },
                         maxLines = 3,
                         modifier = Modifier.weight(1f),
                     )
@@ -359,19 +539,39 @@ fun RoomChatTab(
                         onClick = {
                             if (inputText.isNotBlank()) {
                                 val quote = replyingTo?.let { ReplyQuote(it.id, it.displayName, it.text, it.imageUrl) }
-                                onSend(inputText, quote)
+                                val lower = inputText.lowercase()
+                                val autoMatchedIds = buildSet {
+                                    addAll(selectedMentionIds)
+                                    if (lower.contains("@everyone") || lower.contains("@all")) {
+                                        addAll(peers.map { it.userId })
+                                    } else {
+                                        peers.forEach { p ->
+                                            val full = p.displayName.trim().lowercase()
+                                            val first = full.substringBefore(" ")
+                                            if ((full.isNotBlank() && lower.contains("@$full")) ||
+                                                (first.length >= 2 && lower.contains("@$first"))
+                                            ) {
+                                                add(p.userId)
+                                            }
+                                        }
+                                    }
+                                }.toList()
+                                val shouldForcePing = forcePing || autoMatchedIds.isNotEmpty()
+                                onSend(inputText, quote, autoMatchedIds, shouldForcePing)
                                 inputText = ""
                                 replyingTo = null
+                                selectedMentionIds = emptySet()
+                                forcePing = false
                             }
                         },
                         shape = CircleShape,
-                        color = theme.ownBubbleBg,
+                        color = ownBg,
                         border = BorderStroke(1.dp, palette.line),
                     ) {
                         Icon(
                             Icons.AutoMirrored.Outlined.Send,
                             contentDescription = "Send",
-                            tint = theme.ownBubbleText,
+                            tint = ownText,
                             modifier = Modifier.padding(12.dp).size(20.dp),
                         )
                     }

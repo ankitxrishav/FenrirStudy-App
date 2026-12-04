@@ -49,8 +49,10 @@ import androidx.compose.ui.unit.sp
 import fenrir.build.data.model.Habit
 import fenrir.build.data.model.HabitLog
 import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudyQuotes
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
+import fenrir.build.data.model.StudyTodo
 import fenrir.build.data.model.Subject
 import fenrir.build.data.model.UserProfile
 import fenrir.build.data.model.calculateUserLevel
@@ -67,6 +69,7 @@ import fenrir.build.ui.theme.TabularMonoStyle
 import fenrir.build.ui.theme.parseHexColor
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
@@ -81,6 +84,7 @@ fun DashboardScreen(
     habits: List<Habit>,
     habitLogs: List<HabitLog>,
     activeRoom: StudyRoom?,
+    studyTodos: List<StudyTodo>? = null,
     onOpenRoom: () -> Unit,
     onOpenTimer: () -> Unit,
     onOpenSubjects: () -> Unit,
@@ -93,7 +97,7 @@ fun DashboardScreen(
     val firstName = userProfile?.displayName?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
     val targetHours = userProfile?.settings?.studyTargetHours ?: 2.0
     val dayMeta = userProfile?.dayMeta ?: emptyMap()
-    val todos = userProfile?.studyTodos ?: emptyList()
+    val todos = studyTodos ?: userProfile?.studyTodos ?: emptyList()
     val overviewStats = remember(sessions, subjects, targetHours, dayMeta, todos) {
         StudyTimeEngine.computeStudyStatistics(
             sessions = sessions,
@@ -133,10 +137,18 @@ fun DashboardScreen(
                     }
                 }
 
+                val greeting = remember(firstName) {
+                    StudyQuotes.timeOfDayGreeting(LocalTime.now().hour, firstName)
+                }
                 Text(
-                    text = if (firstName != null) "Welcome back, $firstName" else "Your Study Desk",
+                    text = greeting,
                     style = MaterialTheme.typography.headlineLarge,
                     color = palette.ink,
+                )
+                Text(
+                    text = "\"${StudyQuotes.sessionQuote}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkMuted,
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

@@ -140,6 +140,7 @@ fun RoomWorkspaceScreen(
     sharedWorkDur: Int,
     sharedBreakDur: Int,
     timerStyle: TimerFaceStyle,
+    chatThemeId: String = activeRoom?.chatTheme ?: "default",
     onCreateRoom: (String, String, String) -> Unit,
     onJoinRoom: (String, String) -> Unit,
     onLeaveRoom: () -> Unit,
@@ -161,7 +162,7 @@ fun RoomWorkspaceScreen(
     onStartPersonal: () -> Unit,
     onPausePersonal: () -> Unit,
     onStopPersonal: () -> Unit,
-    onSendChat: (String, ReplyQuote?) -> Unit,
+    onSendChat: (String, ReplyQuote?, List<String>, Boolean) -> Unit,
     onToggleMsgReaction: (RoomMessage, String) -> Unit,
     onCreateChallenge: (String, String, Double, Int) -> Unit,
     onJoinChallenge: (String) -> Unit,
@@ -414,6 +415,8 @@ fun RoomWorkspaceScreen(
                 sharedWorkDur = sharedWorkDur,
                 sharedBreakDur = sharedBreakDur,
                 timerStyle = timerStyle,
+                chatThemeId = chatThemeId,
+                onSelectChatTheme = onUpdateRoomTheme,
                 onSetSharedWorkDur = onSetSharedWorkDur,
                 onSetSharedBreakDur = onSetSharedBreakDur,
                 onStartShared = onStartShared,
@@ -483,6 +486,7 @@ fun RoomWorkspaceScreen(
     if (settingsDialogOpen) {
         RoomSettingsModal(
             room = activeRoom,
+            chatThemeId = chatThemeId,
             members = members,
             onDismiss = { settingsDialogOpen = false },
             onSaveSettings = { n, d, p ->
@@ -654,6 +658,8 @@ private fun RoomFocusOverviewTab(
     sharedWorkDur: Int,
     sharedBreakDur: Int,
     timerStyle: TimerFaceStyle,
+    chatThemeId: String,
+    onSelectChatTheme: (String) -> Unit,
     onSetSharedWorkDur: (Int) -> Unit,
     onSetSharedBreakDur: (Int) -> Unit,
     onStartShared: () -> Unit,
@@ -668,7 +674,7 @@ private fun RoomFocusOverviewTab(
     onStartPersonal: () -> Unit,
     onPausePersonal: () -> Unit,
     onStopPersonal: () -> Unit,
-    onSendChat: (String, ReplyQuote?) -> Unit,
+    onSendChat: (String, ReplyQuote?, List<String>, Boolean) -> Unit,
     onToggleMsgReaction: (RoomMessage, String) -> Unit,
     onSelectPeer: (RoomMember) -> Unit,
     nudgeCooldowns: Map<String, Long> = emptyMap(),
@@ -841,7 +847,10 @@ private fun RoomFocusOverviewTab(
         RoomChatTab(
             room = activeRoom,
             currentUid = currentUid,
+            members = members,
             messages = messages,
+            chatThemeId = chatThemeId,
+            onSelectChatTheme = onSelectChatTheme,
             onSend = onSendChat,
             onReact = onToggleMsgReaction,
         )
@@ -1104,6 +1113,7 @@ private fun MemberLiveRowCard(
 @Composable
 private fun RoomSettingsModal(
     room: StudyRoom,
+    chatThemeId: String,
     members: List<RoomMember>,
     onDismiss: () -> Unit,
     onSaveSettings: (String, String, String) -> Unit,
@@ -1140,7 +1150,7 @@ private fun RoomSettingsModal(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ROOM_CHAT_THEMES.forEach { t ->
-                        val active = room.chatTheme == t.id
+                        val active = chatThemeId == t.id
                         Surface(
                             onClick = { onSelectTheme(t.id) },
                             shape = CircleShape,
@@ -1152,7 +1162,7 @@ private fun RoomSettingsModal(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(t.ownBubbleBg))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(t.resolvedOwnBg(palette.isDark)))
                                 Text(t.label, style = MaterialTheme.typography.bodySmall, color = palette.ink)
                             }
                         }

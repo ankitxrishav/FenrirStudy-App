@@ -21,9 +21,12 @@ data class LocalAppPrefs(
     val fullscreenTone: String = "cream",
     val startPage: String = "rooms",
     val activeRoomId: String? = null,
+    val chatThemeOverride: String? = null,
+    val localTodosJson: String = "",
     val focusGuardEnabled: Boolean = false,
     val allowedPackages: Set<String> = emptySet(),
-    val seededHabitsUid: String? = null,
+    val routineGuideDismissed: Boolean = false,
+    val cleanedLegacyHabitUids: Set<String> = emptySet(),
     val activeStudyRunning: Boolean = false,
     val activeStudySubject: String = "",
     val activeStudyDisplaySec: Int = 0,
@@ -46,9 +49,12 @@ class AppPrefsRepository(private val context: Context) {
         val FULLSCREEN_TONE = stringPreferencesKey("fullscreen_tone")
         val START_PAGE = stringPreferencesKey("start_page")
         val ACTIVE_ROOM_ID = stringPreferencesKey("active_room_id")
+        val CHAT_THEME_OVERRIDE = stringPreferencesKey("chat_theme_override")
+        val LOCAL_TODOS_JSON = stringPreferencesKey("local_todos_json")
         val FOCUS_GUARD_ENABLED = booleanPreferencesKey("focus_guard_enabled")
         val ALLOWED_PACKAGES = stringSetPreferencesKey("allowed_packages")
-        val SEEDED_HABITS_UID = stringPreferencesKey("seeded_habits_uid")
+        val ROUTINE_GUIDE_DISMISSED = booleanPreferencesKey("routine_guide_dismissed")
+        val CLEANED_LEGACY_HABITS_UIDS = stringSetPreferencesKey("cleaned_legacy_habits_uids")
         val ACTIVE_STUDY_RUNNING = booleanPreferencesKey("active_study_running")
         val ACTIVE_STUDY_SUBJECT = stringPreferencesKey("active_study_subject")
         val ACTIVE_STUDY_SEC = intPreferencesKey("active_study_sec")
@@ -71,9 +77,12 @@ class AppPrefsRepository(private val context: Context) {
             fullscreenTone = p[Keys.FULLSCREEN_TONE] ?: "cream",
             startPage = p[Keys.START_PAGE] ?: "rooms",
             activeRoomId = p[Keys.ACTIVE_ROOM_ID]?.takeIf { it.isNotBlank() },
+            chatThemeOverride = p[Keys.CHAT_THEME_OVERRIDE]?.takeIf { it.isNotBlank() },
+            localTodosJson = p[Keys.LOCAL_TODOS_JSON] ?: "",
             focusGuardEnabled = p[Keys.FOCUS_GUARD_ENABLED] ?: false,
             allowedPackages = p[Keys.ALLOWED_PACKAGES] ?: emptySet(),
-            seededHabitsUid = p[Keys.SEEDED_HABITS_UID],
+            routineGuideDismissed = p[Keys.ROUTINE_GUIDE_DISMISSED] ?: false,
+            cleanedLegacyHabitUids = p[Keys.CLEANED_LEGACY_HABITS_UIDS] ?: emptySet(),
             activeStudyRunning = p[Keys.ACTIVE_STUDY_RUNNING] ?: false,
             activeStudySubject = p[Keys.ACTIVE_STUDY_SUBJECT] ?: "",
             activeStudyDisplaySec = p[Keys.ACTIVE_STUDY_SEC] ?: 0,
@@ -116,6 +125,17 @@ class AppPrefsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setChatThemeOverride(themeId: String?) {
+        context.dataStore.edit {
+            if (themeId.isNullOrBlank()) it.remove(Keys.CHAT_THEME_OVERRIDE)
+            else it[Keys.CHAT_THEME_OVERRIDE] = themeId
+        }
+    }
+
+    suspend fun setLocalTodosJson(json: String) {
+        context.dataStore.edit { it[Keys.LOCAL_TODOS_JSON] = json }
+    }
+
     suspend fun setFocusGuardEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.FOCUS_GUARD_ENABLED] = enabled }
     }
@@ -131,8 +151,15 @@ class AppPrefsRepository(private val context: Context) {
         }
     }
 
-    suspend fun markHabitsSeeded(uid: String) {
-        context.dataStore.edit { it[Keys.SEEDED_HABITS_UID] = uid }
+    suspend fun setRoutineGuideDismissed(dismissed: Boolean) {
+        context.dataStore.edit { it[Keys.ROUTINE_GUIDE_DISMISSED] = dismissed }
+    }
+
+    suspend fun markLegacyHabitsCleaned(uid: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CLEANED_LEGACY_HABITS_UIDS] ?: emptySet()
+            prefs[Keys.CLEANED_LEGACY_HABITS_UIDS] = current + uid
+        }
     }
 
     suspend fun updateLiveStudyState(running: Boolean, subjectName: String, displaySeconds: Int) {

@@ -228,6 +228,7 @@ internal fun DocumentSnapshot.toTimerState(): TimerState? {
         currentSegmentStartMillis = get("currentSegmentStart").asLongMillis(),
         clientStartedAtMs = get("clientStartedAtMs").asLongMillis(),
         completedSegments = get("completedSegments").asSegmentList(),
+        localUpdatedMs = get("localUpdatedMs").asLongMillis(),
     )
 }
 
@@ -364,6 +365,7 @@ internal fun DocumentSnapshot.toRoomMessage(): RoomMessage? {
             imageUrl = it["imageUrl"] as? String,
         )
     }
+    val mentionsRaw = get("mentions") as? List<*> ?: emptyList<Any>()
     return RoomMessage(
         id = id,
         roomId = getString("roomId") ?: "",
@@ -378,6 +380,8 @@ internal fun DocumentSnapshot.toRoomMessage(): RoomMessage? {
         cloudinaryPublicId = getString("cloudinaryPublicId"),
         reactions = reactions,
         replyTo = replyTo,
+        mentions = mentionsRaw.mapNotNull { it as? String },
+        forcePing = getBoolean("forcePing") ?: false,
     )
 }
 

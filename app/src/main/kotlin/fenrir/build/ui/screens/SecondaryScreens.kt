@@ -369,6 +369,42 @@ fun FocusGuardScreen(
             granted = usagePerm,
             onConfigure = { FocusGuardManager.openUsageAccessSettings(context) },
         )
+        if (!usagePerm && FocusGuardManager.isRestrictedSettingsNeeded()) {
+            EditorialCard(
+                containerColor = palette.highlight,
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Usage Access grayed out or denied?",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Android 13–15 restricts Usage Access for APKs installed outside Google Play:\n1. Tap Open App Info\n2. Tap the 3-dot menu (⋮) top-right → Allow restricted settings\n3. Return here and tap Grant Usage Access",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.ink,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialOutlinedButton(
+                            onClick = { FocusGuardManager.openAppInfoSettings(context) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("1. Open App Info", style = MaterialTheme.typography.labelMedium)
+                        }
+                        ClayButton(
+                            onClick = { FocusGuardManager.openUsageAccessSettings(context) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("2. Usage Access", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
         PermissionStatusCard(
             title = "Display Over Other Apps",
             description = "Shows Fenrir Focus Shield immediately when a distracting app opens during a session.",

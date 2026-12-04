@@ -1,5 +1,6 @@
 package fenrir.build.data.firebase
 
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -7,6 +8,14 @@ import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Date
+import java.util.concurrent.TimeUnit
 import fenrir.build.data.model.AccountabilityPair
 import fenrir.build.data.model.BreakLog
 import fenrir.build.data.model.DayMetaRecord
@@ -45,6 +54,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class FenrirRepository {
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
     val firestore: FirebaseFirestore by lazy {
         FirebaseFirestore.getInstance().apply {
             firestoreSettings = FirebaseFirestoreSettings.Builder()
@@ -341,6 +357,50 @@ class FenrirRepository {
         awaitClose { reg.remove() }
     }
 
+    suspend fun pushTimerStateSnapshot(uid: String, state: TimerState) {
+        val payload = hashMapOf<String, Any?>(
+            "userId" to uid,
+            "status" to state.status,
+            "mode" to state.mode,
+            "subjectId" to state.subjectId,
+            "initialDuration" to state.initialDuration,
+            "accumulatedTime" to state.accumulatedTime,
+            "pauseCount" to state.pauseCount,
+            "activeSessionId" to state.activeSessionId,
+            "completedSegments" to state.completedSegments.map {
+                mapOf("startTime" to it.startTime, "endTime" to it.endTime)
+            },
+            "localUpdatedMs" to state.localUpdatedMs,
+            "startedAt" to (if (state.status == "running" && state.startedAtMillis > 0L) Timestamp(Date(state.startedAtMillis)) else null),
+            "currentSegmentStart" to (if (state.status == "running" && state.currentSegmentStartMillis > 0L) Timestamp(Date(state.currentSegmentStartMillis)) else null),
+            "clientStartedAtMs" to (if (state.status == "running" && state.clientStartedAtMs > 0L) state.clientStartedAtMs else null),
+            "sessionStartTime" to (if (state.sessionStartTimeMillis > 0L) Timestamp(Date(state.sessionStartTimeMillis)) else null),
+        )
+        firestore.collection("timerStates").document(uid)
+            .set(payload, SetOptions.merge())
+            .await()
+    }
+
+    suspend fun uploadStudySession(docId: String, session: StudySession) {
+        firestore.collection("sessions").document(docId).set(
+            mapOf(
+                "userId" to session.userId,
+                "subjectId" to session.subjectId,
+                "mode" to session.mode,
+                "source" to session.source,
+                "startTime" to session.startTime,
+                "endTime" to session.endTime,
+                "duration" to session.duration,
+                "pauseCount" to session.pauseCount,
+                "status" to session.status,
+                "focusScore" to session.focusScore,
+                "segments" to session.segments.map { mapOf("startTime" to it.startTime, "endTime" to it.endTime) },
+                "clientSessionId" to (session.clientSessionId ?: docId),
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
     suspend fun startOrResumeTimer(
         uid: String,
         mode: String,
@@ -620,30 +680,6 @@ class FenrirRepository {
         awaitClose { reg.remove() }
     }
 
-    suspend fun seedStarterHabits(uid: String) {
-        val defaults = listOf(
-            Triple("Deep Work Session", "work", "09:00"),
-            Triple("Stay Hydrated", "health", null),
-            Triple("Physical Activity", "exercise", null),
-        )
-        defaults.forEachIndexed { idx, (name, cat, reminder) ->
-            firestore.collection("habits").add(
-                mapOf(
-                    "userId" to uid,
-                    "name" to name,
-                    "category" to cat,
-                    "frequencyType" to "daily",
-                    "weekDays" to emptyList<Int>(),
-                    "reminderTime" to reminder,
-                    "startTime" to null,
-                    "endTime" to null,
-                    "order" to idx + 1,
-                    "createdAt" to Instant.now().toString(),
-                )
-            ).await()
-        }
-    }
-
     suspend fun toggleHabit(uid: String, habitId: String, dateKey: String, existingLog: HabitLog?) {
         val nowIso = Instant.now().toString()
         if (existingLog != null) {
@@ -723,6 +759,37 @@ class FenrirRepository {
         batch.update(firestore.collection("habits").document(a.id), "order", b.order)
         batch.update(firestore.collection("habits").document(b.id), "order", a.order)
         batch.commit().await()
+    }
+
+    suspend fun removeLegacySeededHabits(uid: String) {
+        val snap = firestore.collection("habits").whereEqualTo("userId", uid).get().await()
+        val legacyRefs = snap.documents.mapNotNull { doc ->
+            val h = doc.toHabit() ?: return@mapNotNull null
+            if (isLegacySeededHabit(h)) doc.reference else null
+        }
+        if (legacyRefs.isEmpty()) return
+        val removedIds = legacyRefs.map { it.id }.toSet()
+        val logsSnap = firestore.collection("habitLogs").whereEqualTo("userId", uid).get().await()
+        val logRefs = logsSnap.documents.mapNotNull { doc ->
+            val hid = doc.getString("habitId")
+            if (hid != null && hid in removedIds) doc.reference else null
+        }
+        (legacyRefs + logRefs).chunked(400).forEach { chunk ->
+            val batch = firestore.batch()
+            chunk.forEach { batch.delete(it) }
+            batch.commit().await()
+        }
+    }
+
+    private fun isLegacySeededHabit(habit: Habit): Boolean {
+        if (habit.frequencyType != "daily") return false
+        if (!habit.startTime.isNullOrBlank() || !habit.endTime.isNullOrBlank()) return false
+        return when (habit.name.trim().lowercase()) {
+            "deep work session" -> habit.category == "work"
+            "stay hydrated" -> habit.category == "health"
+            "physical activity" -> habit.category == "exercise"
+            else -> false
+        }
     }
 
     // ---- Study Rooms & Social ----
@@ -1117,17 +1184,25 @@ class FenrirRepository {
         user: FirebaseUser,
         text: String,
         replyTo: ReplyQuote? = null,
+        mentions: List<String> = emptyList(),
+        forcePing: Boolean = false,
     ) {
         val display = user.displayName ?: user.email?.substringBefore("@") ?: "Scholar"
+        val cleaned = text.trim()
+        val distinctMentions = mentions.filter { it.isNotBlank() && it != user.uid }.distinct()
         val payload = mutableMapOf<String, Any>(
             "roomId" to roomId,
             "userId" to user.uid,
             "displayName" to display,
             "photoURL" to (user.photoUrl?.toString() ?: ""),
-            "text" to text.trim(),
+            "text" to cleaned,
             "createdAt" to Instant.now().toString(),
             "type" to "message",
+            "forcePing" to forcePing,
         )
+        if (distinctMentions.isNotEmpty()) {
+            payload["mentions"] = distinctMentions
+        }
         if (replyTo != null) {
             payload["replyTo"] = mapOf(
                 "id" to replyTo.id,
@@ -1136,7 +1211,49 @@ class FenrirRepository {
                 "imageUrl" to (replyTo.imageUrl ?: ""),
             )
         }
-        firestore.collection("rooms").document(roomId).collection("messages").add(payload).await()
+        val ref = firestore.collection("rooms").document(roomId).collection("messages").add(payload).await()
+        triggerChatPushNotification(
+            roomId = roomId,
+            messageId = ref.id,
+            senderId = user.uid,
+            senderName = display,
+            text = cleaned,
+            mentionedUserIds = distinctMentions,
+            forcePing = forcePing,
+        )
+    }
+
+    fun triggerChatPushNotification(
+        roomId: String,
+        messageId: String,
+        senderId: String,
+        senderName: String,
+        text: String,
+        mentionedUserIds: List<String>,
+        forcePing: Boolean,
+    ) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("roomId", roomId)
+                put("messageId", messageId)
+                put("senderId", senderId)
+                put("senderName", senderName)
+                put("text", text)
+                put("forcePing", forcePing)
+                put("mentionedUserIds", JSONArray(mentionedUserIds))
+            }
+            val body = json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("https://fenrirstudy.vercel.app/api/notify")
+                .post(body)
+                .build()
+            httpClient.newCall(req).enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    response.close()
+                }
+            })
+        }
     }
 
     suspend fun toggleMessageReaction(roomId: String, message: RoomMessage, uid: String, emoji: String) {

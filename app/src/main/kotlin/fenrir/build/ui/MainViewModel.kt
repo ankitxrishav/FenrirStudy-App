@@ -3,6 +3,7 @@ package fenrir.build.ui
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -26,6 +27,7 @@ import fenrir.build.data.model.RoomMember
 import fenrir.build.data.model.RoomMessage
 import fenrir.build.data.model.SessionReaction
 import fenrir.build.data.model.StudyRoom
+import fenrir.build.data.model.StudySegment
 import fenrir.build.data.model.StudySession
 import fenrir.build.data.model.StudyTimeEngine
 import fenrir.build.data.model.StudyTodo
@@ -38,20 +40,27 @@ import fenrir.build.data.model.calculateUserLevel
 import fenrir.build.data.prefs.LocalAppPrefs
 import fenrir.build.service.AmbientSoundPlayer
 import fenrir.build.service.AmbientSoundPreset
+import fenrir.build.service.RoomNotificationHelper
 import fenrir.build.service.StudyingForegroundService
 import fenrir.build.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -89,6 +98,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FenrirApplication
     private val authRepo = app.authRepo
     private val repo = app.fenrirRepo
+    private val localStore = app.localStore
     val prefsRepo = app.prefsRepo
 
     val authUser: StateFlow<FirebaseUser?> = authRepo.observeAuthState()
@@ -111,13 +121,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeSubjects(u.uid) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val sessions: StateFlow<List<StudySession>> = authUser
+    private val remoteSessions: StateFlow<List<StudySession>> = authUser
         .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeSessions(u.uid) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val timerState: StateFlow<TimerState?> = authUser
-        .flatMapLatest { u -> if (u == null) flowOf(null) else repo.observeTimerState(u.uid) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val localSessions: StateFlow<List<StudySession>> = authUser
+        .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else localStore.observeSessions(u.uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val sessions: StateFlow<List<StudySession>> = combine(localSessions, remoteSessions) { local, remote ->
+        val merged = LinkedHashMap<String, StudySession>()
+        remote.forEach { s ->
+            val key = s.clientSessionId?.takeIf { it.isNotBlank() } ?: s.id
+            merged[key] = s
+        }
+        local.forEach { s ->
+            val key = s.clientSessionId?.takeIf { it.isNotBlank() } ?: s.id
+            merged.putIfAbsent(key, s)
+        }
+        merged.values.sortedByDescending { it.startTime }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _localTimerState = MutableStateFlow<TimerState?>(null)
+    val timerState: StateFlow<TimerState?> = _localTimerState.asStateFlow()
 
     val habits: StateFlow<List<Habit>> = authUser
         .flatMapLatest { u -> if (u == null) flowOf(emptyList()) else repo.observeHabits(u.uid) }
@@ -211,7 +237,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _wakeNudgeCooldowns = MutableStateFlow<Map<String, Long>>(emptyMap())
     val wakeNudgeCooldowns: StateFlow<Map<String, Long>> = _wakeNudgeCooldowns.asStateFlow()
 
+    private val _isViewingRoomChat = MutableStateFlow(false)
+    private val _optimisticTodos = MutableStateFlow<List<StudyTodo>?>(null)
+
+    val studyTodos: StateFlow<List<StudyTodo>> = combine(_optimisticTodos, userProfile, prefs) { opt, prof, p ->
+        opt ?: prof?.studyTodos ?: decodeTodosJson(p.localTodosJson)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val effectiveChatTheme: StateFlow<String> = combine(activeRoom, prefs) { room, p ->
+        p.chatThemeOverride ?: room?.chatTheme ?: "default"
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "default")
+
     private var lastSyncedUid: String? = null
+    private var lastLocalTimerMutationMs: Long = 0L
+    private var timerSyncJob: Job? = null
     private var periodicStatsCache = FenrirRepository.PeriodicStats()
     private var isStoppingTimer = false
     private var presenceJob: Job? = null
@@ -221,7 +260,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeSettingsSync()
         observeTimerLoops()
         observeServiceCommands()
-        observeWidgetsAndHabitsSeed()
+        observeWidgetsAndNotifications()
+    }
+
+    fun setViewingRoomChat(viewing: Boolean) {
+        _isViewingRoomChat.value = viewing
+    }
+
+    fun dismissRoutineGuide() {
+        viewModelScope.launch { prefsRepo.setRoutineGuideDismissed(true) }
+    }
+
+    private fun calibrateTimerForLocalClock(remote: TimerState): TimerState {
+        if (remote.status != "running" || remote.monotonicStartMs > 0L) return remote
+        val wallStart = if (remote.startedAtMillis > 0L) remote.startedAtMillis else remote.clientStartedAtMs
+        if (wallStart <= 0L) return remote
+        val elapsedSinceStartMs = max(0L, System.currentTimeMillis() - wallStart)
+        val monoAnchor = (SystemClock.elapsedRealtime() - elapsedSinceStartMs).coerceAtLeast(1L)
+        return remote.copy(monotonicStartMs = monoAnchor)
     }
 
     private fun observeAuthLifecycle() {
@@ -230,7 +286,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (user != null) {
                     if (lastSyncedUid != user.uid) {
                         lastSyncedUid = user.uid
+                        val cachedLocal = withContext(Dispatchers.IO) { localStore.loadTimerState(user.uid) }
+                        if (cachedLocal != null) {
+                            _localTimerState.value = calibrateTimerForLocalClock(cachedLocal)
+                        }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            flushUnsyncedLocalData(user.uid)
+                        }
                         runCatching { repo.syncUserOnSignIn(user) }
+                        if (user.uid !in prefsRepo.prefsFlow.first().cleanedLegacyHabitUids) {
+                            viewModelScope.launch {
+                                if (runCatching { repo.removeLegacySeededHabits(user.uid) }.isSuccess) {
+                                    prefsRepo.markLegacyHabitsCleaned(user.uid)
+                                }
+                            }
+                        }
                         periodicStatsCache = runCatching {
                             repo.computeAndSyncPeriodicStats(
                                 user.uid,
@@ -248,11 +318,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _authInitialized.value = true
                 } else {
                     lastSyncedUid = null
+                    _localTimerState.value = null
                     _initialTabResolved.value = null
                     _authInitialized.value = true
                     StudyingForegroundService.stopService(app)
                 }
             }
+        }
+
+        // Adopt remote timer changes (e.g., started/paused from Web) without overriding fresh local taps
+        viewModelScope.launch {
+            authUser
+                .flatMapLatest { u -> if (u == null) flowOf(null) else repo.observeTimerState(u.uid) }
+                .collect { remote ->
+                    val currentLocal = _localTimerState.value
+                    val sinceLocalTap = SystemClock.elapsedRealtime() - lastLocalTimerMutationMs
+                    if (sinceLocalTap < 4000L && currentLocal != null) return@collect
+                    if (remote == null) return@collect
+
+                    val localUpdated = currentLocal?.localUpdatedMs ?: 0L
+                    val remoteNewer = remote.localUpdatedMs == 0L || remote.localUpdatedMs > localUpdated
+                    val changed = currentLocal == null ||
+                        currentLocal.status != remote.status ||
+                        currentLocal.mode != remote.mode ||
+                        currentLocal.subjectId != remote.subjectId ||
+                        currentLocal.activeSessionId != remote.activeSessionId ||
+                        currentLocal.pauseCount != remote.pauseCount
+
+                    if (changed && remoteNewer) {
+                        val calibrated = calibrateTimerForLocalClock(remote)
+                        _localTimerState.value = calibrated
+                        withContext(Dispatchers.IO) { localStore.saveTimerState(calibrated) }
+                    }
+                }
         }
 
         // Room-first initial destination resolution
@@ -351,6 +449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         mode = ts?.mode ?: _selectedMode.value,
                         subjectName = subName,
                         startedAtMillis = ts?.startedAtMillis ?: 0L,
+                        monotonicStartMs = ts?.monotonicStartMs ?: 0L,
                         accumulatedTime = ts?.accumulatedTime ?: 0.0,
                         initialDuration = ts?.initialDuration ?: (_selectedDurationMin.value * 60),
                     )
@@ -360,19 +459,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 1-second Personal Timer + Shared Focus Clock loop
+        // 200ms Local Monotonic Personal Timer + Shared Focus Clock loop
         viewModelScope.launch {
             while (isActive) {
                 val nowMs = System.currentTimeMillis()
+                val monoNow = SystemClock.elapsedRealtime()
                 val ts = timerState.value
                 val mode = ts?.mode ?: _selectedMode.value
                 val durMin = _selectedDurationMin.value
                 val computedPersonal = when (ts?.status) {
                     "running" -> {
-                        val startedMs = if (ts.startedAtMillis > 0L) ts.startedAtMillis else ts.clientStartedAtMs
-                        val elapsedSinceStart = if (startedMs > 0L) {
-                            max(0.0, (nowMs - startedMs) / 1000.0)
-                        } else 0.0
+                        val elapsedSinceStart = when {
+                            ts.monotonicStartMs > 0L -> max(0.0, (monoNow - ts.monotonicStartMs) / 1000.0)
+                            ts.startedAtMillis > 0L -> max(0.0, (nowMs - ts.startedAtMillis) / 1000.0)
+                            ts.clientStartedAtMs > 0L -> max(0.0, (nowMs - ts.clientStartedAtMs) / 1000.0)
+                            else -> 0.0
+                        }
                         val totalElapsed = ts.accumulatedTime + elapsedSinceStart
 
                         val todayDelta = StudyTimeEngine.computeRunningTimerTodaySeconds(ts, nowMs)
@@ -542,33 +644,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun observeWidgetsAndHabitsSeed() {
-        // Auto-seed starter habits once for brand new accounts
+    private fun observeWidgetsAndNotifications() {
         viewModelScope.launch {
-            combine(authUser, habits, prefs) { user, habitList, p -> Triple(user, habitList, p) }
-                .collect { (user, habitList, p) ->
-                    if (user != null && habitList.isEmpty() && p.seededHabitsUid != user.uid) {
-                        prefsRepo.markHabitsSeeded(user.uid)
-                        runCatching { repo.seedStarterHabits(user.uid) }
+            combine(authUser, roomMessages, activeRoom) { user, msgs, room ->
+                Triple(user, msgs, room)
+            }.let { flow ->
+                var initializedRoomId: String? = null
+                val seenIds = mutableSetOf<String>()
+                flow.collect { (user, msgs, room) ->
+                    if (user == null || room == null) {
+                        initializedRoomId = null
+                        seenIds.clear()
+                        return@collect
+                    }
+                    if (initializedRoomId != room.id) {
+                        initializedRoomId = room.id
+                        seenIds.clear()
+                        msgs.forEach { seenIds.add(it.id) }
+                        return@collect
+                    }
+                    val myName = (userProfile.value?.displayName ?: user.displayName ?: "").trim().lowercase()
+                    val myFirst = myName.substringBefore(" ").takeIf { it.length >= 2 }
+                    msgs.forEach { msg ->
+                        if (!seenIds.add(msg.id)) return@forEach
+                        if (msg.userId == user.uid || msg.type == "system") return@forEach
+                        val lower = msg.text.lowercase()
+                        val mentionedByText = lower.contains("@all") ||
+                            lower.contains("@everyone") ||
+                            (myName.isNotBlank() && lower.contains("@$myName")) ||
+                            (myFirst != null && lower.contains("@$myFirst"))
+                        val isPingForMe = msg.forcePing || user.uid in msg.mentions || mentionedByText
+                        val body = msg.text.ifBlank { if (!msg.imageUrl.isNullOrBlank()) "Sent a photo" else "New message" }
+                        if (isPingForMe || !_isViewingRoomChat.value) {
+                            val title = if (isPingForMe) {
+                                "${msg.displayName.ifBlank { "Member" }} pinged you in #${room.name}"
+                            } else {
+                                "${msg.displayName.ifBlank { "Member" }} in #${room.name}"
+                            }
+                            RoomNotificationHelper.showChatNotification(
+                                context = app,
+                                roomId = room.id,
+                                title = title,
+                                body = body,
+                                isForcePing = isPingForMe,
+                                messageKey = msg.id,
+                            )
+                        }
                     }
                 }
+            }
         }
 
-        // Keep Glance widgets & prefs snapshots updated
         viewModelScope.launch {
-            combine(userProfile, habits, habitLogs, activeRoom, roomMembers) { prof, habs, logs, room, members ->
-                Tuple5(prof, habs, logs, room, members)
-            }.collect { (prof, habs, logs, room, members) ->
-                if (prof != null) {
-                    prefsRepo.updateTodayTimeWidgetSnapshot(
-                        todaySeconds = prof.todaySeconds,
-                        streakDays = prof.streak,
-                        targetHours = prof.settings.studyTargetHours,
-                    )
-                }
+            combine(userProfile, sessions, habits, habitLogs, activeRoom) { prof, sess, habs, logs, room ->
+                Tuple5(prof, sess, habs, logs, room)
+            }.combine(roomMembers) { t5, members -> t5 to members }.collect { (t5, members) ->
+                val (prof, sess, habs, logs, room) = t5
+                val targetHours = prof?.settings?.studyTargetHours ?: 2.0
+                val stats = StudyTimeEngine.computeStudyStatistics(
+                    sessions = sess,
+                    subjects = subjects.value,
+                    dailyTargetHours = targetHours,
+                    dayMeta = prof?.dayMeta ?: emptyMap(),
+                )
+                prefsRepo.updateTodayTimeWidgetSnapshot(
+                    todaySeconds = max(stats.timeToday, prof?.todaySeconds ?: 0),
+                    streakDays = max(stats.currentStreak, prof?.streak ?: 0),
+                    targetHours = targetHours,
+                )
                 val today = LocalDate.now()
                 val todayKey = today.toString()
-                val dow = today.dayOfWeek.value % 7 // 0=Sun..6=Sat matching JS getDay()
+                val dow = today.dayOfWeek.value % 7
                 val scheduledToday = habs.filter { h ->
                     h.frequencyType == "daily" || dow in h.weekDays
                 }
@@ -647,11 +793,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Timer Actions ----
 
+    private suspend fun flushUnsyncedLocalData(uid: String) {
+        val pending = localStore.getUnsyncedSessions(uid)
+        var syncedAny = false
+        for (item in pending) {
+            val ok = runCatching {
+                repo.uploadStudySession(item.docId, item.session)
+                localStore.markSessionSynced(item.docId)
+            }.isSuccess
+            if (ok) syncedAny = true
+        }
+        if (syncedAny) {
+            periodicStatsCache = runCatching {
+                repo.computeAndSyncPeriodicStats(
+                    uid,
+                    _selectedSubjectId.value,
+                    userProfile.value?.settings?.studyTargetHours ?: 2.0,
+                    userProfile.value?.dayMeta ?: emptyMap(),
+                )
+            }.getOrDefault(periodicStatsCache)
+        }
+    }
+
+    private fun scheduleTimerStateSync(uid: String, state: TimerState) {
+        timerSyncJob?.cancel()
+        timerSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            localStore.saveTimerState(state)
+            runCatching { repo.pushTimerStateSnapshot(uid, state) }
+            runCatching { flushUnsyncedLocalData(uid) }
+        }
+    }
+
     fun selectMode(mode: String) {
         if (timerState.value?.status == "running" || timerState.value?.status == "paused") return
         _selectedMode.value = mode
         val uid = authUser.value?.uid ?: return
-        viewModelScope.launch { runCatching { repo.updateIdleTimerField(uid, mapOf("mode" to mode)) } }
+        val nowMs = System.currentTimeMillis()
+        lastLocalTimerMutationMs = SystemClock.elapsedRealtime()
+        val cur = _localTimerState.value ?: TimerState(userId = uid)
+        val next = cur.copy(
+            userId = uid,
+            mode = mode,
+            initialDuration = if (mode == "pomodoro") _selectedDurationMin.value * 60 else 0,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun selectDuration(minutes: Int) {
@@ -659,18 +846,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = minutes.coerceIn(1, 240)
         _selectedDurationMin.value = clamped
         val uid = authUser.value?.uid ?: return
-        viewModelScope.launch {
-            runCatching { repo.updateIdleTimerField(uid, mapOf("initialDuration" to clamped * 60)) }
-        }
+        val nowMs = System.currentTimeMillis()
+        lastLocalTimerMutationMs = SystemClock.elapsedRealtime()
+        val cur = _localTimerState.value ?: TimerState(userId = uid)
+        val next = cur.copy(
+            userId = uid,
+            initialDuration = clamped * 60,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun selectSubject(subjectId: String) {
         if (timerState.value?.status == "running" || timerState.value?.status == "paused") return
         _selectedSubjectId.value = subjectId
         val uid = authUser.value?.uid ?: return
-        viewModelScope.launch {
-            runCatching { repo.updateIdleTimerField(uid, mapOf("subjectId" to subjectId)) }
-        }
+        val nowMs = System.currentTimeMillis()
+        lastLocalTimerMutationMs = SystemClock.elapsedRealtime()
+        val cur = _localTimerState.value ?: TimerState(userId = uid)
+        val next = cur.copy(
+            userId = uid,
+            subjectId = subjectId,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun startOrResumeTimer() {
@@ -680,65 +881,237 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _statusBanner.value = "Create or select a subject before starting the timer."
             return
         }
-        viewModelScope.launch {
-            periodicStatsCache = runCatching { repo.computeAndSyncPeriodicStats(uid, subId) }
-                .getOrDefault(periodicStatsCache)
-            runCatching {
-                repo.startOrResumeTimer(
-                    uid = uid,
-                    mode = _selectedMode.value,
-                    durationMinutes = _selectedDurationMin.value,
-                    subjectId = subId,
-                    existingState = timerState.value,
-                )
-            }.onFailure { _statusBanner.value = it.localizedMessage }
+        val cur = _localTimerState.value
+        if (cur?.status == "running") return
+
+        val nowMs = System.currentTimeMillis()
+        val monoNow = SystemClock.elapsedRealtime()
+        lastLocalTimerMutationMs = monoNow
+
+        val isResuming = cur?.status == "paused"
+        val mode = if (isResuming) cur.mode else _selectedMode.value
+        val initialDuration = if (isResuming && cur.initialDuration > 0) {
+            cur.initialDuration
+        } else {
+            if (mode == "pomodoro") _selectedDurationMin.value * 60 else 0
         }
+        val next = TimerState(
+            userId = uid,
+            status = "running",
+            mode = mode,
+            subjectId = if (isResuming && cur.subjectId.isNotBlank()) cur.subjectId else subId,
+            startedAtMillis = nowMs,
+            sessionStartTimeMillis = if (isResuming && cur.sessionStartTimeMillis > 0L) cur.sessionStartTimeMillis else nowMs,
+            initialDuration = initialDuration,
+            accumulatedTime = if (isResuming) cur.accumulatedTime else 0.0,
+            activeSessionId = if (isResuming && !cur.activeSessionId.isNullOrBlank()) {
+                cur.activeSessionId
+            } else {
+                UUID.randomUUID().toString().replace("-", "").take(16)
+            },
+            pauseCount = if (isResuming) cur.pauseCount else 0,
+            currentSegmentStartMillis = nowMs,
+            clientStartedAtMs = nowMs,
+            completedSegments = if (isResuming) cur.completedSegments else emptyList(),
+            monotonicStartMs = monoNow,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun pauseTimer() {
         val uid = authUser.value?.uid ?: return
-        val current = timerState.value ?: return
-        viewModelScope.launch {
-            runCatching { repo.pauseTimer(uid, current) }
+        val cur = _localTimerState.value ?: return
+        if (cur.status != "running") return
+
+        val nowMs = System.currentTimeMillis()
+        val monoNow = SystemClock.elapsedRealtime()
+        lastLocalTimerMutationMs = monoNow
+
+        val elapsedSinceStart = when {
+            cur.monotonicStartMs > 0L -> max(0.0, (monoNow - cur.monotonicStartMs) / 1000.0)
+            cur.startedAtMillis > 0L -> max(0.0, (nowMs - cur.startedAtMillis) / 1000.0)
+            cur.clientStartedAtMs > 0L -> max(0.0, (nowMs - cur.clientStartedAtMs) / 1000.0)
+            else -> 0.0
         }
+        val segStartMs = when {
+            cur.currentSegmentStartMillis > 0L -> cur.currentSegmentStartMillis
+            cur.startedAtMillis > 0L -> cur.startedAtMillis
+            cur.clientStartedAtMs > 0L -> cur.clientStartedAtMs
+            else -> nowMs
+        }
+        val nextSegments = cur.completedSegments.toMutableList()
+        if (nowMs > segStartMs) {
+            nextSegments += StudySegment(
+                startTime = Instant.ofEpochMilli(segStartMs).toString(),
+                endTime = Instant.ofEpochMilli(nowMs).toString(),
+            )
+        }
+        val next = cur.copy(
+            userId = uid,
+            status = "paused",
+            accumulatedTime = cur.accumulatedTime + elapsedSinceStart,
+            startedAtMillis = 0L,
+            currentSegmentStartMillis = 0L,
+            clientStartedAtMs = 0L,
+            monotonicStartMs = 0L,
+            pauseCount = cur.pauseCount + 1,
+            completedSegments = nextSegments,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun resetTimer() {
         val uid = authUser.value?.uid ?: return
-        viewModelScope.launch {
-            runCatching { repo.resetTimer(uid, _selectedMode.value, _selectedDurationMin.value) }
-        }
+        val nowMs = System.currentTimeMillis()
+        lastLocalTimerMutationMs = SystemClock.elapsedRealtime()
+        val mode = _selectedMode.value
+        val next = TimerState(
+            userId = uid,
+            status = "stopped",
+            mode = mode,
+            subjectId = _selectedSubjectId.value ?: "",
+            initialDuration = if (mode == "pomodoro") _selectedDurationMin.value * 60 else 0,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = next
+        scheduleTimerStateSync(uid, next)
     }
 
     fun stopAndSaveTimer(finalStatus: String = "stopped") {
         val uid = authUser.value?.uid ?: return
-        val current = timerState.value ?: return
-        if (isStoppingTimer) return
+        val cur = _localTimerState.value ?: return
+        if (cur.status == "stopped" || isStoppingTimer) return
         isStoppingTimer = true
-        viewModelScope.launch {
-            try {
-                val savedSec = repo.stopAndSaveSession(
-                    uid = uid,
-                    timerState = current,
-                    userProfile = userProfile.value,
-                    finalStatus = finalStatus,
-                    durationMinutesFallback = _selectedDurationMin.value,
-                    activeRoomId = activeRoom.value?.id,
+
+        val nowMs = System.currentTimeMillis()
+        val monoNow = SystemClock.elapsedRealtime()
+        lastLocalTimerMutationMs = monoNow
+
+        var totalElapsed = cur.accumulatedTime
+        val segs = cur.completedSegments.toMutableList()
+        if (cur.status == "running") {
+            val elapsedSinceStart = when {
+                cur.monotonicStartMs > 0L -> max(0.0, (monoNow - cur.monotonicStartMs) / 1000.0)
+                cur.startedAtMillis > 0L -> max(0.0, (nowMs - cur.startedAtMillis) / 1000.0)
+                cur.clientStartedAtMs > 0L -> max(0.0, (nowMs - cur.clientStartedAtMs) / 1000.0)
+                else -> 0.0
+            }
+            totalElapsed += elapsedSinceStart
+            val segStartMs = when {
+                cur.currentSegmentStartMillis > 0L -> cur.currentSegmentStartMillis
+                cur.startedAtMillis > 0L -> cur.startedAtMillis
+                cur.clientStartedAtMs > 0L -> cur.clientStartedAtMs
+                else -> nowMs
+            }
+            if (nowMs > segStartMs) {
+                segs += StudySegment(
+                    startTime = Instant.ofEpochMilli(segStartMs).toString(),
+                    endTime = Instant.ofEpochMilli(nowMs).toString(),
                 )
-                if (savedSec > 5) {
-                    val subName = subjects.value.firstOrNull { it.id == current.subjectId }?.name ?: "Study"
-                    _statusBanner.value = "Session saved: ${savedSec / 60}m recorded"
-                    if (finalStatus == "completed" && (userProfile.value?.settings?.sessionEndAlert != false)) {
-                        StudyingForegroundService.notifyCompletion(app, subName)
+            }
+        }
+
+        val sessionId = cur.activeSessionId?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().replace("-", "").take(16)
+        val sessionStartMs = cur.sessionStartTimeMillis.takeIf { it > 0L }
+            ?: StudyTimeEngine.parseIsoMillis(segs.firstOrNull()?.startTime).takeIf { it > 0L }
+            ?: nowMs
+
+        val mode = cur.mode
+        val stoppedState = TimerState(
+            userId = uid,
+            status = "stopped",
+            mode = mode,
+            subjectId = cur.subjectId.ifBlank { _selectedSubjectId.value ?: "" },
+            initialDuration = if (mode == "pomodoro") _selectedDurationMin.value * 60 else 0,
+            localUpdatedMs = nowMs,
+        )
+        _localTimerState.value = stoppedState
+
+        var finalDuration = totalElapsed.roundToInt()
+        val localSummary = StudyTimeEngine.computePeriodicStats(sessions.value, cur.subjectId, nowMs)
+        val todayPart = StudyTimeEngine.computeRunningTimerTodaySeconds(
+            TimerState(
+                status = "paused",
+                subjectId = cur.subjectId,
+                sessionStartTimeMillis = sessionStartMs,
+                accumulatedTime = finalDuration.toDouble(),
+                completedSegments = segs,
+            ),
+            nowMs,
+        )
+        val todaySliceRatio = if (segs.isNotEmpty() && finalDuration > 0) {
+            (todayPart.toDouble() / finalDuration.toDouble()).coerceIn(0.0, 1.0)
+        } else 1.0
+        if (todaySliceRatio > 0.0) {
+            val remainingSub = max(0, 21600 - localSummary.currentSubjectTodaySeconds)
+            val remainingDay = max(0, 79200 - localSummary.todaySeconds)
+            val maxTodaySec = min(remainingSub, remainingDay)
+            val cappedTotal = (maxTodaySec / todaySliceRatio).roundToInt()
+            if (finalDuration > cappedTotal) finalDuration = cappedTotal
+        }
+
+        var pendingDoc: Pair<String, StudySession>? = null
+        if (finalDuration > 5 && sessionStartMs > 0L) {
+            val startMs = StudyTimeEngine.parseIsoMillis(segs.firstOrNull()?.startTime)
+                .takeIf { it > 0L } ?: sessionStartMs
+            val endMs = StudyTimeEngine.parseIsoMillis(segs.lastOrNull()?.endTime)
+                .takeIf { it > 0L } ?: (startMs + finalDuration * 1000L)
+            val docId = "${uid}_${sessionId}"
+            val session = StudySession(
+                id = docId,
+                userId = uid,
+                subjectId = cur.subjectId,
+                mode = cur.mode,
+                startTime = Instant.ofEpochMilli(startMs).toString(),
+                endTime = Instant.ofEpochMilli(endMs).toString(),
+                duration = finalDuration,
+                pauseCount = cur.pauseCount,
+                status = finalStatus,
+                focusScore = 100,
+                segments = segs,
+                clientSessionId = sessionId,
+                source = "timer",
+            )
+            pendingDoc = docId to session
+            val subName = subjects.value.firstOrNull { it.id == cur.subjectId }?.name ?: "Study"
+            _statusBanner.value = "Session saved: ${finalDuration / 60}m recorded"
+            if (finalStatus == "completed" && (userProfile.value?.settings?.sessionEndAlert != false)) {
+                StudyingForegroundService.notifyCompletion(app, subName)
+            }
+        }
+
+        val targetHours = userProfile.value?.settings?.studyTargetHours ?: 2.0
+        val dayMeta = userProfile.value?.dayMeta ?: emptyMap()
+        val roomId = activeRoom.value?.id
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                localStore.saveTimerState(stoppedState)
+                pendingDoc?.let { (docId, session) ->
+                    localStore.saveSessionLocally(docId, session, synced = false)
+                }
+                runCatching { repo.pushTimerStateSnapshot(uid, stoppedState) }
+                pendingDoc?.let { (docId, session) ->
+                    runCatching {
+                        repo.uploadStudySession(docId, session)
+                        localStore.markSessionSynced(docId)
                     }
-                    activeRoom.value?.id?.let { rid ->
-                        repo.broadcastTimerFinished(rid, uid)
+                    periodicStatsCache = runCatching {
+                        repo.computeAndSyncPeriodicStats(uid, session.subjectId, targetHours, dayMeta)
+                    }.getOrDefault(periodicStatsCache)
+                    if (!roomId.isNullOrBlank()) {
+                        repo.checkAndUpdateCollectiveStreak(roomId)
+                        repo.broadcastTimerFinished(roomId, uid)
                         delay(4000L)
-                        repo.clearTimerFinished(rid, uid)
+                        repo.clearTimerFinished(roomId, uid)
                     }
                 }
-            } catch (e: Exception) {
-                _statusBanner.value = e.localizedMessage
+                flushUnsyncedLocalData(uid)
             } finally {
                 isStoppingTimer = false
             }
@@ -885,9 +1258,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun encodeTodosJson(todos: List<StudyTodo>): String {
+        val arr = JSONArray()
+        todos.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", t.id)
+                    put("subjectId", t.subjectId)
+                    put("text", t.text)
+                    put("dateKey", t.dateKey)
+                    put("completed", t.completed)
+                    if (t.estimatedMinutes != null) put("estimatedMinutes", t.estimatedMinutes)
+                    put("createdAt", t.createdAt)
+                    if (t.completedAt != null) put("completedAt", t.completedAt)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeTodosJson(raw: String): List<StudyTodo> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = obj.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                StudyTodo(
+                    id = id,
+                    subjectId = obj.optString("subjectId", "general"),
+                    text = obj.optString("text"),
+                    dateKey = obj.optString("dateKey"),
+                    completed = obj.optBoolean("completed", false),
+                    estimatedMinutes = if (obj.has("estimatedMinutes")) obj.optInt("estimatedMinutes") else null,
+                    createdAt = obj.optString("createdAt"),
+                    completedAt = if (obj.has("completedAt")) obj.optString("completedAt") else null,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistTodos(uid: String, next: List<StudyTodo>, successMsg: String? = null) {
+        _optimisticTodos.value = next
+        viewModelScope.launch {
+            prefsRepo.setLocalTodosJson(encodeTodosJson(next))
+            runCatching { repo.updateStudyTodos(uid, next) }
+                .onSuccess {
+                    _optimisticTodos.value = null
+                    if (successMsg != null) _statusBanner.value = successMsg
+                }
+                .onFailure {
+                    if (successMsg != null) _statusBanner.value = successMsg
+                }
+        }
+    }
+
     fun addStudyTodo(subjectId: String, text: String, dateKey: String, estMinutes: Int? = null) {
         val uid = authUser.value?.uid ?: return
-        val prof = userProfile.value ?: return
         if (text.isBlank()) return
         val item = StudyTodo(
             id = "todo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
@@ -898,40 +1326,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             estimatedMinutes = estMinutes?.takeIf { it > 0 },
             createdAt = Instant.now().toString(),
         )
-        viewModelScope.launch {
-            runCatching { repo.updateStudyTodos(uid, prof.studyTodos + item) }
-        }
+        persistTodos(uid, studyTodos.value + item)
     }
 
     fun toggleStudyTodo(todoId: String) {
         val uid = authUser.value?.uid ?: return
-        val prof = userProfile.value ?: return
-        val next = prof.studyTodos.map { t ->
+        val next = studyTodos.value.map { t ->
             if (t.id == todoId) {
                 val nowDone = !t.completed
                 t.copy(completed = nowDone, completedAt = if (nowDone) Instant.now().toString() else null)
             } else t
         }
-        viewModelScope.launch {
-            runCatching { repo.updateStudyTodos(uid, next) }
-        }
+        persistTodos(uid, next)
     }
 
     fun deleteStudyTodo(todoId: String) {
         val uid = authUser.value?.uid ?: return
-        val prof = userProfile.value ?: return
-        viewModelScope.launch {
-            runCatching { repo.updateStudyTodos(uid, prof.studyTodos.filterNot { it.id == todoId }) }
-        }
+        persistTodos(uid, studyTodos.value.filterNot { it.id == todoId })
     }
 
     fun moveUnfinishedTodosToTomorrow(fromDateKey: String) {
         val uid = authUser.value?.uid ?: return
-        val prof = userProfile.value ?: return
         val fromDate = runCatching { LocalDate.parse(fromDateKey) }.getOrNull() ?: return
         val tomorrowKey = fromDate.plusDays(1).toString()
         var moved = 0
-        val next = prof.studyTodos.map { t ->
+        val next = studyTodos.value.map { t ->
             if (t.dateKey == fromDateKey && !t.completed) {
                 moved++
                 t.copy(dateKey = tomorrowKey)
@@ -941,10 +1360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _statusBanner.value = "All tasks completed or nothing to carry over."
             return
         }
-        viewModelScope.launch {
-            runCatching { repo.updateStudyTodos(uid, next) }
-                .onSuccess { _statusBanner.value = "Moved $moved task${if (moved == 1) "" else "s"} to tomorrow" }
-        }
+        persistTodos(uid, next, "Moved $moved task${if (moved == 1) "" else "s"} to tomorrow")
     }
 
     fun toggleDayOff(dateKey: String, isDayOff: Boolean, reason: String = "") {
@@ -1044,7 +1460,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val name = target.displayName.ifBlank { "study partner" }
         viewModelScope.launch {
             runCatching {
-                repo.sendChatMessage(rid, u, "Wake-up nudge for @$name — jump back into focus!")
+                repo.sendChatMessage(
+                    roomId = rid,
+                    user = u,
+                    text = "Wake-up nudge for @$name — jump back into focus!",
+                    mentions = listOf(target.userId),
+                    forcePing = true,
+                )
             }.onSuccess {
                 _statusBanner.value = "Sent wake-up nudge to $name"
             }
@@ -1100,7 +1522,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val rid = activeRoom.value?.id ?: return
         viewModelScope.launch {
             runCatching { repo.leaveRoom(u, rid) }
-                .onSuccess { prefsRepo.setActiveRoomId(null) }
+                .onSuccess {
+                    prefsRepo.setActiveRoomId(null)
+                    prefsRepo.setChatThemeOverride(null)
+                }
                 .onFailure { _statusBanner.value = it.localizedMessage }
         }
     }
@@ -1120,15 +1545,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateRoomTheme(themeId: String) {
-        val rid = activeRoom.value?.id ?: return
-        viewModelScope.launch { runCatching { repo.updateRoomChatTheme(rid, themeId) } }
+        val room = activeRoom.value ?: return
+        val uid = authUser.value?.uid
+        viewModelScope.launch {
+            prefsRepo.setChatThemeOverride(themeId)
+            if (uid != null && room.ownerId == uid) {
+                runCatching { repo.updateRoomChatTheme(room.id, themeId) }
+            }
+        }
     }
 
     fun deleteActiveRoom() {
         val rid = activeRoom.value?.id ?: return
         viewModelScope.launch {
             runCatching { repo.deleteRoom(rid) }
-                .onSuccess { prefsRepo.setActiveRoomId(null) }
+                .onSuccess {
+                    prefsRepo.setActiveRoomId(null)
+                    prefsRepo.setChatThemeOverride(null)
+                }
         }
     }
 
@@ -1175,11 +1609,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendChatMessage(text: String, replyTo: ReplyQuote? = null) {
+    fun sendChatMessage(
+        text: String,
+        replyTo: ReplyQuote? = null,
+        mentions: List<String> = emptyList(),
+        forcePing: Boolean = false,
+    ) {
         val rid = activeRoom.value?.id ?: return
         val u = authUser.value ?: return
         if (text.isBlank()) return
-        viewModelScope.launch { runCatching { repo.sendChatMessage(rid, u, text, replyTo) } }
+        viewModelScope.launch {
+            runCatching {
+                repo.sendChatMessage(
+                    roomId = rid,
+                    user = u,
+                    text = text,
+                    replyTo = replyTo,
+                    mentions = mentions,
+                    forcePing = forcePing,
+                )
+            }
+        }
     }
 
     fun toggleMessageReaction(msg: RoomMessage, emoji: String) {

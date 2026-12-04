@@ -5,8 +5,8 @@
     <strong>Calm, editorial focus rooms, shared study timers, habit routines & Focus Guard synced live with FenrirStudy Web.</strong>
   </p>
   <p>
-    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.3.0.apk">
-      <img src="https://img.shields.io/badge/Download_APK-v1.3.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <a href="https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.4.0.apk">
+      <img src="https://img.shields.io/badge/Download_APK-v1.4.0-F36B32?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
     </a>
     <a href="https://github.com/ankitxrishav/FenrirStudy">
       <img src="https://img.shields.io/badge/Web_Repo-FenrirStudy-24201B?style=for-the-badge&logo=github&logoColor=FFF9EF" alt="Web Repository" />
@@ -79,11 +79,11 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
 
 ## Download & Sync With Web
 
-1. Download the signed release APK from [**GitHub Releases (`FenrirStudy-v1.3.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.3.0.apk) or via [**fenrirstudy.vercel.app/download**](https://fenrirstudy.vercel.app/download).
+1. Download the signed release APK from [**GitHub Releases (`FenrirStudy-v1.4.0.apk`)**](https://github.com/ankitxrishav/FenrirStudy-App/releases/latest/download/FenrirStudy-v1.4.0.apk) or via [**fenrirstudy.vercel.app/download**](https://fenrirstudy.vercel.app/download).
 2. Install on any device running **Android 8.0+ (API 26+)**.
 3. **Google Play Protect note**: On first sideload outside Google Play, Android shows *"App scan recommended — Play Protect hasn't seen this app before"*. Tap **Scan app** (recommended so Google verifies and remembers our signed APK) or **Install without scanning**.
 4. Verify APK integrity (`SHA-256`):
-   `5d30d8983e751ebd81615755232491fe3bd7d2a189af26a0e22fab06ba6798a4`
+   `f9e2f9ac2aa6d400fb03f3603d790def41c204c70d6bc0b4ee443d565b36a4ad`
 5. Sign in with the same account used on [**FenrirStudy Web**](https://fenrirstudy.vercel.app/) ([**GitHub Repo**](https://github.com/ankitxrishav/FenrirStudy)) to sync your rooms, sessions, subjects, D-Days, to-dos, settings, and routines in real time.
 
 ---
@@ -112,6 +112,12 @@ Zero ads, zero in-app purchases, zero coin bloatware — strictly focused study 
    ```
 
 ---
+
+## v1.4.0 Release
+
+- **YPT Local-First Timer Engine (`FenrirLocalStore`)**: Instant local SQLite timer state and offline session queue with background Firebase sync.
+- **Room Chat Notifications & Force Ping**: Instant high-priority alerts for `@mentions`, `@everyone`, Force Ping messages, and wake nudges, plus inline room chat palette themes.
+- **Clean Routine & Fixes**: Removed auto-seeded default habits, fixed Routine Subject To-Dos, added Android 13–15 Focus Guard Usage Access unlock guidance, refreshed dark theme green contrast, and added time-of-day greetings with study quotes (`versionCode 5` / `1.4.0`).
 
 ## v1.3.0 Release
 

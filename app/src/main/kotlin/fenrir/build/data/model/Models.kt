@@ -175,6 +175,8 @@ data class TimerState(
     val currentSegmentStartMillis: Long = 0L,
     val clientStartedAtMs: Long = 0L,
     val completedSegments: List<StudySegment> = emptyList(),
+    val monotonicStartMs: Long = 0L,
+    val localUpdatedMs: Long = 0L,
 )
 
 data class Habit(
@@ -293,6 +295,8 @@ data class RoomMessage(
     val cloudinaryPublicId: String? = null,
     val reactions: Map<String, List<String>> = emptyMap(),
     val replyTo: ReplyQuote? = null,
+    val mentions: List<String> = emptyList(),
+    val forcePing: Boolean = false,
 )
 
 data class RoomChallenge(
@@ -353,18 +357,129 @@ data class ChatPaletteTheme(
     val ownBubbleBg: Color,
     val ownBubbleText: Color,
     val tintBg: Color,
-)
+    val darkOwnBubbleBg: Color = ownBubbleBg,
+    val darkOwnBubbleText: Color = ownBubbleText,
+    val darkTintBg: Color = tintBg,
+) {
+    fun resolvedOwnBg(isDark: Boolean): Color = if (isDark) darkOwnBubbleBg else ownBubbleBg
+    fun resolvedOwnText(isDark: Boolean): Color = if (isDark) darkOwnBubbleText else ownBubbleText
+    fun resolvedTintBg(isDark: Boolean): Color = if (isDark) darkTintBg else tintBg
+}
 
 val ROOM_CHAT_THEMES = listOf(
-    ChatPaletteTheme("default", "Clay", Color(0xFFF36B32), Color(0xFF171513), Color.Transparent),
-    ChatPaletteTheme("midnight", "Charcoal", Color(0xFF24201B), Color(0xFFFFF9EF), Color(0x0A24201B)),
-    ChatPaletteTheme("rose", "Rosewood", Color(0xFF8B4A52), Color(0xFFFFF9EF), Color(0x0D8B4A52)),
-    ChatPaletteTheme("aurora", "Plum", Color(0xFF64537A), Color(0xFFFFF9EF), Color(0x0D64537A)),
-    ChatPaletteTheme("sunset", "Terracotta", Color(0xFFD85C27), Color(0xFFFFF9EF), Color(0x0DD85C27)),
-    ChatPaletteTheme("ocean", "Slate", Color(0xFF395B72), Color(0xFFFFF9EF), Color(0x0D395B72)),
-    ChatPaletteTheme("emerald", "Sage", Color(0xFF56745D), Color(0xFFFFF9EF), Color(0x0F56745D)),
-    ChatPaletteTheme("galaxy", "Indigo", Color(0xFF49475B), Color(0xFFFFF9EF), Color(0x0D49475B)),
+    ChatPaletteTheme(
+        id = "default",
+        label = "Clay",
+        ownBubbleBg = Color(0xFFF36B32),
+        ownBubbleText = Color(0xFF171513),
+        tintBg = Color.Transparent,
+        darkOwnBubbleBg = Color(0xFFF36B32),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color.Transparent,
+    ),
+    ChatPaletteTheme(
+        id = "midnight",
+        label = "Charcoal",
+        ownBubbleBg = Color(0xFF24201B),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1824201B),
+        darkOwnBubbleBg = Color(0xFFE7DEC8),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x283A332B),
+    ),
+    ChatPaletteTheme(
+        id = "rose",
+        label = "Rosewood",
+        ownBubbleBg = Color(0xFF8B4A52),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1F8B4A52),
+        darkOwnBubbleBg = Color(0xFFC86D78),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x298B4A52),
+    ),
+    ChatPaletteTheme(
+        id = "aurora",
+        label = "Plum",
+        ownBubbleBg = Color(0xFF64537A),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1F64537A),
+        darkOwnBubbleBg = Color(0xFFA78BFA),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x2964537A),
+    ),
+    ChatPaletteTheme(
+        id = "sunset",
+        label = "Terracotta",
+        ownBubbleBg = Color(0xFFD85C27),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1FD85C27),
+        darkOwnBubbleBg = Color(0xFFFB923C),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x29D85C27),
+    ),
+    ChatPaletteTheme(
+        id = "ocean",
+        label = "Slate",
+        ownBubbleBg = Color(0xFF395B72),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1F395B72),
+        darkOwnBubbleBg = Color(0xFF60A5FA),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x29395B72),
+    ),
+    ChatPaletteTheme(
+        id = "emerald",
+        label = "Sage",
+        ownBubbleBg = Color(0xFF56745D),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x2256745D),
+        darkOwnBubbleBg = Color(0xFF4ADE80),
+        darkOwnBubbleText = Color(0xFF12100E),
+        darkTintBg = Color(0x264ADE80),
+    ),
+    ChatPaletteTheme(
+        id = "galaxy",
+        label = "Indigo",
+        ownBubbleBg = Color(0xFF49475B),
+        ownBubbleText = Color(0xFFFFF9EF),
+        tintBg = Color(0x1F49475B),
+        darkOwnBubbleBg = Color(0xFF818CF8),
+        darkOwnBubbleText = Color(0xFF171513),
+        darkTintBg = Color(0x2949475B),
+    ),
 )
+
+object StudyQuotes {
+    private val QUOTES = listOf(
+        "Small focused blocks compound into quiet mastery.",
+        "One honest hour beats ten distracted plans.",
+        "Stay in the chair until the timer earns your break.",
+        "Discipline is remembering what you want most right now.",
+        "Clarity comes from finishing, not just planning.",
+        "Protect your attention like it is your rarest resource.",
+        "Begin before you feel ready; momentum follows action.",
+        "Depth over speed. Every unbroken minute counts.",
+        "Win the next 25 minutes and the day takes care of itself.",
+        "Slow, steady sessions build unshakable confidence.",
+        "Leave your phone aside and let your future self thank you.",
+        "Consistency on ordinary days creates extraordinary results.",
+        "Focus is saying no to a hundred good distractions.",
+        "Show up today, especially when motivation feels quiet.",
+        "Your future is shaped in the quiet hours nobody sees.",
+    )
+
+    val sessionQuote: String = QUOTES.random()
+
+    fun timeOfDayGreeting(hour: Int, firstName: String?): String {
+        val base = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..20 -> "Good evening"
+            else -> "Good night"
+        }
+        return if (!firstName.isNullOrBlank()) "$base, $firstName" else base
+    }
+}
 
 val SUBJECT_COLORS = listOf(
     "#F36B32",

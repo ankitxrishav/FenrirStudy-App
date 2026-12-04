@@ -49,12 +49,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -156,6 +160,8 @@ private fun FenrirAppRoot(
     val timerState by viewModel.timerState.collectAsState()
     val habits by viewModel.habits.collectAsState()
     val habitLogs by viewModel.habitLogs.collectAsState()
+    val studyTodos by viewModel.studyTodos.collectAsState()
+    val effectiveChatTheme by viewModel.effectiveChatTheme.collectAsState()
     val activeRoom by viewModel.activeRoom.collectAsState()
     val roomMembers by viewModel.roomMembers.collectAsState()
     val roomMessages by viewModel.roomMessages.collectAsState()
@@ -182,6 +188,25 @@ private fun FenrirAppRoot(
     var appliedInitialTab by remember { mutableStateOf(false) }
     var secondaryRoute by remember { mutableStateOf<SecondaryRoute?>(null) }
     var askedNotifications by remember { mutableStateOf(false) }
+    var isAppForeground by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) isAppForeground = true
+            else if (event == Lifecycle.Event.ON_PAUSE) isAppForeground = false
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isAppForeground, currentTab, secondaryRoute, fullscreenContext) {
+        val viewingRoom = isAppForeground &&
+            currentTab == TopTab.ROOM &&
+            secondaryRoute == null &&
+            fullscreenContext == null
+        viewModel.setViewingRoomChat(viewingRoom)
+    }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -413,6 +438,7 @@ private fun FenrirAppRoot(
                             sharedWorkDur = sharedWorkDur,
                             sharedBreakDur = sharedBreakDur,
                             timerStyle = timerStyle,
+                            chatThemeId = effectiveChatTheme,
                             onCreateRoom = { n, d, p -> viewModel.createRoom(n, d, p) },
                             onJoinRoom = { c, p -> viewModel.joinRoom(c, p) },
                             onLeaveRoom = { viewModel.leaveActiveRoom() },
@@ -434,7 +460,9 @@ private fun FenrirAppRoot(
                             onStartPersonal = { viewModel.startOrResumeTimer() },
                             onPausePersonal = { viewModel.pauseTimer() },
                             onStopPersonal = { viewModel.stopAndSaveTimer("stopped") },
-                            onSendChat = { t, r -> viewModel.sendChatMessage(t, r) },
+                            onSendChat = { t, r, mentions, forcePing ->
+                                viewModel.sendChatMessage(t, r, mentions, forcePing)
+                            },
                             onToggleMsgReaction = { m, e -> viewModel.toggleMessageReaction(m, e) },
                             onCreateChallenge = { t, d, h, days -> viewModel.createChallenge(t, d, h, days) },
                             onJoinChallenge = { viewModel.joinChallenge(it) },
@@ -475,6 +503,7 @@ private fun FenrirAppRoot(
                             onSelectAmbient = { viewModel.selectAmbientPreset(it) },
                             onSetAmbientVolume = { viewModel.setAmbientVolume(it) },
                             onToggleTodo = { viewModel.toggleStudyTodo(it) },
+                            studyTodos = studyTodos,
                             onOpenRoutineTodos = { currentTab = TopTab.ROUTINE },
                             onOpenGoalsDday = { secondaryRoute = SecondaryRoute.GOALS },
                         )
@@ -485,6 +514,7 @@ private fun FenrirAppRoot(
                             habits = habits,
                             habitLogs = habitLogs,
                             activeRoom = activeRoom,
+                            studyTodos = studyTodos,
                             onOpenRoom = { currentTab = TopTab.ROOM },
                             onOpenTimer = { currentTab = TopTab.TIMER },
                             onOpenSubjects = { secondaryRoute = SecondaryRoute.SUBJECTS },
@@ -494,13 +524,15 @@ private fun FenrirAppRoot(
                         TopTab.ROUTINE -> RoutineScreen(
                             habits = habits,
                             logs = habitLogs,
+                            guideDismissed = prefs.routineGuideDismissed,
+                            onDismissGuide = { viewModel.dismissRoutineGuide() },
                             onToggleHabit = { id, dk -> viewModel.toggleHabit(id, dk) },
                             onAddHabit = { n, cat, f, days, st, et -> viewModel.addHabit(n, cat, f, days, st, et) },
                             onEditHabit = { id, n, cat, f, days, st, et -> viewModel.editHabit(id, n, cat, f, days, st, et) },
                             onDeleteHabit = { viewModel.deleteHabit(it) },
                             onMoveHabit = { h, up -> viewModel.moveHabit(h, up) },
                             subjects = subjects,
-                            studyTodos = userProfile?.studyTodos ?: emptyList(),
+                            studyTodos = studyTodos,
                             onAddTodo = { sid, text, dk -> viewModel.addStudyTodo(sid, text, dk) },
                             onToggleTodo = { viewModel.toggleStudyTodo(it) },
                             onDeleteTodo = { viewModel.deleteStudyTodo(it) },

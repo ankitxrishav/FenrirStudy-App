@@ -8,6 +8,7 @@ import android.content.Intent
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import fenrir.build.FenrirApplication
 import fenrir.build.MainActivity
@@ -40,6 +41,7 @@ class StudyingForegroundService : Service() {
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_SUBJECT = "extra_subject"
         const val EXTRA_STARTED_AT = "extra_started_at"
+        const val EXTRA_MONOTONIC_START = "extra_monotonic_start"
         const val EXTRA_ACCUMULATED = "extra_accumulated"
         const val EXTRA_INITIAL_DUR = "extra_initial_dur"
 
@@ -52,6 +54,7 @@ class StudyingForegroundService : Service() {
             mode: String,
             subjectName: String,
             startedAtMillis: Long,
+            monotonicStartMs: Long = 0L,
             accumulatedTime: Double,
             initialDuration: Int,
         ) {
@@ -65,6 +68,7 @@ class StudyingForegroundService : Service() {
                 putExtra(EXTRA_MODE, mode)
                 putExtra(EXTRA_SUBJECT, subjectName)
                 putExtra(EXTRA_STARTED_AT, startedAtMillis)
+                putExtra(EXTRA_MONOTONIC_START, monotonicStartMs)
                 putExtra(EXTRA_ACCUMULATED, accumulatedTime)
                 putExtra(EXTRA_INITIAL_DUR, initialDuration)
             }
@@ -118,6 +122,7 @@ class StudyingForegroundService : Service() {
     private var mode = "pomodoro"
     private var subject = "Study Timer"
     private var startedAtMillis = 0L
+    private var monotonicStartMs = 0L
     private var accumulatedTime = 0.0
     private var initialDuration = 1500
 
@@ -143,6 +148,7 @@ class StudyingForegroundService : Service() {
                 mode = intent?.getStringExtra(EXTRA_MODE) ?: mode
                 subject = intent?.getStringExtra(EXTRA_SUBJECT) ?: subject
                 startedAtMillis = intent?.getLongExtra(EXTRA_STARTED_AT, startedAtMillis) ?: startedAtMillis
+                monotonicStartMs = intent?.getLongExtra(EXTRA_MONOTONIC_START, monotonicStartMs) ?: monotonicStartMs
                 accumulatedTime = intent?.getDoubleExtra(EXTRA_ACCUMULATED, accumulatedTime) ?: accumulatedTime
                 initialDuration = intent?.getIntExtra(EXTRA_INITIAL_DUR, initialDuration) ?: initialDuration
 
@@ -159,8 +165,13 @@ class StudyingForegroundService : Service() {
     }
 
     private fun computeDisplaySeconds(): Int {
-        val elapsed = if (status == "running" && startedAtMillis > 0L) {
-            accumulatedTime + ((System.currentTimeMillis() - startedAtMillis) / 1000.0).coerceAtLeast(0.0)
+        val elapsed = if (status == "running") {
+            val deltaSec = when {
+                monotonicStartMs > 0L -> ((SystemClock.elapsedRealtime() - monotonicStartMs) / 1000.0).coerceAtLeast(0.0)
+                startedAtMillis > 0L -> ((System.currentTimeMillis() - startedAtMillis) / 1000.0).coerceAtLeast(0.0)
+                else -> 0.0
+            }
+            accumulatedTime + deltaSec
         } else {
             accumulatedTime
         }

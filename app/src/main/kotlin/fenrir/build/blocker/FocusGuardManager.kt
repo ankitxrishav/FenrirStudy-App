@@ -6,6 +6,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import androidx.core.net.toUri
@@ -35,6 +36,7 @@ object FocusGuardManager {
     val displaySeconds: StateFlow<Int> = _displaySeconds.asStateFlow()
 
     private var lastBlockedLaunchAt: Long = 0L
+    private var lastDetectedForegroundPkg: String? = null
 
     fun updateRuntimeState(
         running: Boolean,
@@ -116,7 +118,7 @@ object FocusGuardManager {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return null
         val end = System.currentTimeMillis()
-        val start = end - 8_000L
+        val start = end - 120_000L
         val events = usm.queryEvents(start, end)
         val event = UsageEvents.Event()
         var latestPkg: String? = null
@@ -126,7 +128,10 @@ object FocusGuardManager {
                 latestPkg = event.packageName
             }
         }
-        return latestPkg
+        if (!latestPkg.isNullOrBlank()) {
+            lastDetectedForegroundPkg = latestPkg
+        }
+        return latestPkg ?: lastDetectedForegroundPkg
     }
 
     fun loadLaunchableApps(context: Context): List<InstalledAppInfo> {
@@ -156,9 +161,29 @@ object FocusGuardManager {
 
     fun hasOverlayPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
 
+    fun isRestrictedSettingsNeeded(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
     fun openUsageAccessSettings(context: Context) {
-        val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        val targeted = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            data = "package:${context.packageName}".toUri()
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching { context.startActivity(targeted) }.isSuccess
+        if (!opened) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
+    fun openAppInfoSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "package:${context.packageName}".toUri(),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
     }
 
     fun openOverlaySettings(context: Context) {

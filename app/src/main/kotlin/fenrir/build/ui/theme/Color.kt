@@ -50,8 +50,8 @@ val DarkFenrirPalette = FenrirPalette(
     lineSubtle = Color(0x24F2ECE1),
     accent = Color(0xFFF36B32),
     accentSoft = Color(0xFF3D2317),
-    highlight = Color(0xFFDFD874),
-    success = Color(0xFF71977A),
+    highlight = Color(0xFF4C431B),
+    success = Color(0xFF4ADE80),
     danger = Color(0xFFD66452),
     isDark = true,
 )

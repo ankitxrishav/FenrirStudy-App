@@ -27,12 +27,14 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
@@ -91,6 +93,8 @@ private fun categoryIcon(cat: HabitCategory): ImageVector = when (cat) {
 fun RoutineScreen(
     habits: List<Habit>,
     logs: List<HabitLog>,
+    guideDismissed: Boolean = false,
+    onDismissGuide: () -> Unit = {},
     onToggleHabit: (String, String) -> Unit,
     onAddHabit: (String, String, String, List<Int>, String?, String?) -> Unit,
     onEditHabit: (String, String, String, String, List<Int>, String?, String?) -> Unit,
@@ -139,7 +143,7 @@ fun RoutineScreen(
                         if (routineTab == 0) {
                             editTarget = null
                             dialogOpen = true
-                        } else if (routineTab == 0) {
+                        } else {
                             todoDialogOpen = true
                         }
                     },
@@ -153,7 +157,8 @@ fun RoutineScreen(
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Habits", "To-Dos").forEachIndexed { idx, lbl ->
+            val dayTodoCount = remember(studyTodos, dateKey) { studyTodos.count { it.dateKey == dateKey } }
+            listOf("Habits (${scheduled.size})", "To-Dos ($dayTodoCount)").forEachIndexed { idx, lbl ->
                 val active = routineTab == idx
                 Surface(
                     onClick = { routineTab = idx },
@@ -246,6 +251,73 @@ fun RoutineScreen(
                 }
             }
 
+            val activeSubs = remember(subjects) { subjects.filter { !it.archived } }
+            var quickTaskText by remember { mutableStateOf("") }
+            var quickSubId by remember(activeSubs) {
+                mutableStateOf(activeSubs.firstOrNull()?.id ?: "general")
+            }
+            EditorialCard(containerColor = palette.surface, contentPadding = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            onClick = { quickSubId = "general" },
+                            shape = CircleShape,
+                            color = if (quickSubId == "general") palette.highlight else palette.surfaceSoft,
+                            border = BorderStroke(1.dp, if (quickSubId == "general") palette.line else palette.lineSubtle),
+                        ) {
+                            Text("General", style = MaterialTheme.typography.labelSmall, color = palette.ink, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                        }
+                        activeSubs.forEach { sub ->
+                            val chosen = quickSubId == sub.id
+                            Surface(
+                                onClick = { quickSubId = sub.id },
+                                shape = CircleShape,
+                                color = if (chosen) palette.highlight else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(parseHexColor(sub.color)))
+                                    Text(sub.name, style = MaterialTheme.typography.labelSmall, color = palette.ink)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = quickTaskText,
+                            onValueChange = { quickTaskText = it },
+                            placeholder = { Text("Add a study task...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ClayButton(
+                            onClick = {
+                                if (quickTaskText.isNotBlank()) {
+                                    onAddTodo(quickSubId, quickTaskText.trim(), dateKey)
+                                    quickTaskText = ""
+                                }
+                            },
+                            enabled = quickTaskText.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                            Text(" Add", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             if (dayTodos.isEmpty()) {
                 EditorialCard(containerColor = palette.surfaceSoft) {
                     Column(
@@ -259,7 +331,7 @@ fun RoutineScreen(
                         }
                     }
                 }
-            } else if (routineTab == 0) {
+            } else {
                 dayTodos.forEach { todo ->
                     val sub = subjectMap[todo.subjectId]
                     EditorialCard(
@@ -335,14 +407,62 @@ fun RoutineScreen(
             }
         }
 
+        if (routineTab == 0 && scheduled.isNotEmpty() && !guideDismissed) {
+            EditorialCard(containerColor = palette.surface, contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.highlight,
+                        border = BorderStroke(1.dp, palette.line),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Repeat,
+                            contentDescription = null,
+                            tint = palette.ink,
+                            modifier = Modifier.padding(9.dp).size(18.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("How to Build Your Routine", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                        Text(
+                            text = "Tap + Add Habit to create daily or weekday habits, optionally set focus time windows, and reorder anytime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkMuted,
+                        )
+                    }
+                    Surface(
+                        onClick = onDismissGuide,
+                        shape = CircleShape,
+                        color = palette.surfaceSoft,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Dismiss guide",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.padding(6.dp).size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         if (routineTab == 0 && scheduled.isEmpty()) {
             EditorialCard(containerColor = palette.surfaceSoft) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("No habits scheduled for $dateKey", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                    Text(
+                        text = "Start clean with no presets. Tap + Add Habit to create daily or weekday habits with optional time windows.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                    )
+                    Spacer(Modifier.height(2.dp))
                     ClayButton(
                         onClick = {
                             editTarget = null
@@ -479,9 +599,11 @@ fun RoutineScreen(
     }
 
     if (todoDialogOpen) {
-        val activeSubs = subjects.filter { !it.archived }
-        var taskText by remember { mutableStateOf("") }
-        var subId by remember { mutableStateOf(activeSubs.firstOrNull()?.id ?: "general") }
+        val activeSubs = remember(subjects) { subjects.filter { !it.archived } }
+        var taskText by remember(todoDialogOpen) { mutableStateOf("") }
+        var subId by remember(todoDialogOpen, activeSubs) {
+            mutableStateOf(activeSubs.firstOrNull()?.id ?: "general")
+        }
         AlertDialog(
             onDismissRequest = { todoDialogOpen = false },
             title = { Text("Add Subject Task ($dateKey)", fontWeight = FontWeight.Bold) },
@@ -494,19 +616,25 @@ fun RoutineScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (activeSubs.isNotEmpty()) {
-                        MonoLabel(text = "Subject")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            activeSubs.forEach { sub ->
-                                val chosen = sub.id == subId
-                                Surface(
-                                    onClick = { subId = sub.id },
-                                    shape = CircleShape,
-                                    color = if (chosen) palette.highlight else palette.surfaceSoft,
-                                    border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
-                                ) {
-                                    Text(sub.name, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                                }
+                    MonoLabel(text = "Subject")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            onClick = { subId = "general" },
+                            shape = CircleShape,
+                            color = if (subId == "general") palette.highlight else palette.surfaceSoft,
+                            border = BorderStroke(1.dp, if (subId == "general") palette.line else palette.lineSubtle),
+                        ) {
+                            Text("General", style = MaterialTheme.typography.labelSmall, color = palette.ink, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
+                        activeSubs.forEach { sub ->
+                            val chosen = sub.id == subId
+                            Surface(
+                                onClick = { subId = sub.id },
+                                shape = CircleShape,
+                                color = if (chosen) palette.highlight else palette.surfaceSoft,
+                                border = BorderStroke(1.dp, if (chosen) palette.line else palette.lineSubtle),
+                            ) {
+                                Text(sub.name, style = MaterialTheme.typography.labelSmall, color = palette.ink, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                             }
                         }
                     }
